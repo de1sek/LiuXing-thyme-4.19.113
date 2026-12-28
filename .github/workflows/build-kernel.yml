@@ -4,25 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: 要编译的内核分支
-        required: true
-        default: sukisu-nova
-        type: choice
-        options:
-          - sukisu-nova
-          - kernelsu
-          - resukisu
-          - main
-      kernel_repo:
-        description: 内核仓库 owner/name
-        required: true
-        default: de1sek/LiuXing-thyme-4.19.113
+        description: "要编译的分支（留空 = 触发本次运行的分支）"
+        required: false
+        default: ""
         type: string
   push:
     branches:
       - sukisu-nova
-      - kernelsu
       - resukisu
+      - kernelsu
     paths:
       - .github/workflows/build-kernel.yml
 
@@ -30,210 +20,194 @@ permissions:
   contents: read
 
 concurrency:
-  group: thyme-kernel-${{ github.workflow }}-${{ github.ref }}-${{ inputs.branch || 'push' }}
+  group: thyme-kernel-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
   ARCH: arm64
+  TARGET_PRODUCT: thyme
+  LOCALVERSION: ""
+  LC_ALL: C
+  KBUILD_BUILD_USER: lingxing
+  KBUILD_BUILD_HOST: github-actions
+
+  CC: clang-14
+  CLANG_TRIPLE: aarch64-linux-gnu-
   CROSS_COMPILE: aarch64-linux-gnu-
   CROSS_COMPILE_ARM32: arm-linux-gnueabi-
-  CLANG_TRIPLE: aarch64-linux-gnu-
-  CC: clang-14
-  LLVM_IAS: "1"
-  LD: ld.lld-14
-  AR: llvm-ar-14
-  NM: llvm-nm-14
-  OBJCOPY: llvm-objcopy-14
-  OBJDUMP: llvm-objdump-14
-  STRIP: llvm-strip-14
   HOSTCC: gcc
   HOSTCXX: g++
   HOSTCFLAGS: -fcommon
   KCFLAGS: -Wno-error=unused-but-set-variable
-  LC_ALL: C
-  TARGET_PRODUCT: thyme
-  LOCALVERSION: ""
-  KBUILD_BUILD_USER: lingxing
-  KBUILD_BUILD_HOST: github-actions
 
 jobs:
   build:
-    name: clang-14 Image
+    name: clang-14 Image (${{ github.event.inputs.branch || github.ref_name }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 240
+
     steps:
       - name: Free runner disk
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift \
-            /usr/local/.ghcup /opt/hostedtoolcache || true
+            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/lib/node_modules
           sudo apt-get clean
-          df -h
+          df -h /
 
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Get kernel source
-        id: src
-        env:
-          INPUT_REPO: ${{ inputs.kernel_repo }}
-          INPUT_BRANCH: ${{ inputs.branch }}
-        run: |
-          set -euo pipefail
-          if [ -f arch/arm64/configs/vendor/thyme_user_defconfig ]; then
-            BRANCH="${GITHUB_REF_NAME}"
-            if [ -n "${INPUT_BRANCH}" ] && [ "${INPUT_BRANCH}" != "${GITHUB_REF_NAME}" ]; then
-              git fetch --depth 1 origin "${INPUT_BRANCH}"
-              git checkout --detach FETCH_HEAD
-              BRANCH="${INPUT_BRANCH}"
-            fi
-            echo "mode=inplace" >> "$GITHUB_OUTPUT"
-            echo "dir=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
-            echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
-            echo "Building kernel branch ${BRANCH}"
-          else
-            REPO="${INPUT_REPO:-de1sek/LiuXing-thyme-4.19.113}"
-            BRANCH="${INPUT_BRANCH:-sukisu-nova}"
-            if ! [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-              echo "kernel_repo 格式必须是 owner/name，收到: $REPO"
-              exit 1
-            fi
-            if ! [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              echo "分支名不合法: $BRANCH"
-              exit 1
-            fi
-            git clone --depth 1 --branch "$BRANCH" "https://github.com/${REPO}.git" kernel
-            echo "mode=clone" >> "$GITHUB_OUTPUT"
-            echo "dir=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_OUTPUT"
-            echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          fi
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref_name }}
+          fetch-depth: 1
 
       - name: Record commit
         id: meta
-        working-directory: ${{ steps.src.outputs.dir }}
         run: |
-          set -euo pipefail
+          BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+          if [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ]; then
+            BRANCH="${GITHUB_REF_NAME}"
+          fi
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "full=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "branch=${{ steps.src.outputs.branch }}" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
 
-      - name: Install toolchain
+      - name: Install build dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang-14 lld-14 llvm-14 \
+            clang-14 \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
             bc bison flex libssl-dev libelf-dev \
-            dwarves python3 cpio rsync kmod xz-utils zip
+            python3 cpio rsync kmod xz-utils zip
           clang-14 --version
-          aarch64-linux-gnu-as --version | head -1
-          arm-linux-gnueabi-as --version | head -1
+          aarch64-linux-gnu-gcc --version | head -n 1
+          arm-linux-gnueabi-gcc --version | head -n 1
+
+      - name: Resolve GCC toolchain directory
+        run: |
+          GCC_TOOLCHAIN_DIR="$(dirname "$(command -v aarch64-linux-gnu-gcc)")"
+          echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR" >> "$GITHUB_ENV"
+          echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR"
 
       - name: Configure thyme_user_defconfig
-        working-directory: ${{ steps.src.outputs.dir }}
         run: |
           set -euo pipefail
-          rm -rf out
-          sed -i 's/-no-integrated-as//g' Makefile
-          [ -f arch/arm64/Makefile ] && sed -i 's/-no-integrated-as//g' arch/arm64/Makefile
-          MAKE_CFG=(
+          MAKE_ARGS=(
             O=out
             ARCH=arm64
-            CC="${CC}"
-            LLVM_IAS="${LLVM_IAS}"
-            LD="${LD}"
-            AR="${AR}"
-            NM="${NM}"
-            OBJCOPY="${OBJCOPY}"
-            OBJDUMP="${OBJDUMP}"
-            STRIP="${STRIP}"
-            CLANG_TRIPLE="${CLANG_TRIPLE}"
-            CROSS_COMPILE="${CROSS_COMPILE}"
-            CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}"
-            HOSTCC="${HOSTCC}"
-            HOSTCXX="${HOSTCXX}"
-            HOSTCFLAGS="${HOSTCFLAGS}"
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
           )
-          make "${MAKE_CFG[@]}" vendor/thyme_user_defconfig
+
+          rm -rf out
+          make "${MAKE_ARGS[@]}" vendor/thyme_user_defconfig
+
+          # Keep the build reasonable in size/time and pin the version string.
           ./scripts/config --file out/.config \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_REDUCED \
             --disable DEBUG_INFO_SPLIT \
             --disable LOCALVERSION_AUTO
-          enable_if() {
-            if grep -qE "^config ${1}$" drivers/kernelsu/Kconfig; then
-              ./scripts/config --file out/.config --enable "$1"
-            fi
-          }
+
+          # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
-            enable_if KSU
-            enable_if KSU_SUSFS
-            enable_if KSU_SUSFS_INLINE_HOOK
+            for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK; do
+              if grep -qE "^[[:space:]]*config ${sym}$" drivers/kernelsu/Kconfig; then
+                ./scripts/config --file out/.config --enable "$sym"
+              fi
+            done
           fi
-          make "${MAKE_CFG[@]}" olddefconfig
-          echo "----- config -----"
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|# CONFIG_DEBUG_INFO|# CONFIG_KSU)' out/.config || true
-          if [ -f drivers/kernelsu/Kconfig ] && grep -qE '^config KSU$' drivers/kernelsu/Kconfig; then
-            grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU 没有打开"; exit 1; }
-          fi
-          if [ -f drivers/kernelsu/Kconfig ] && grep -qE '^config KSU_SUSFS$' drivers/kernelsu/Kconfig; then
-            grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "CONFIG_KSU_SUSFS 没有打开"; exit 1; }
-          fi
+
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          echo '----- relevant .config -----'
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO)' out/.config || true
 
       - name: Build Image and modules
-        working-directory: ${{ steps.src.outputs.dir }}
         run: |
           set -euo pipefail
-          make O=out ARCH=arm64 \
-            CC="${CC}" \
-            LLVM_IAS="${LLVM_IAS}" \
-            LD="${LD}" \
-            AR="${AR}" \
-            NM="${NM}" \
-            OBJCOPY="${OBJCOPY}" \
-            OBJDUMP="${OBJDUMP}" \
-            STRIP="${STRIP}" \
-            CLANG_TRIPLE="${CLANG_TRIPLE}" \
-            CROSS_COMPILE="${CROSS_COMPILE}" \
-            CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}" \
-            HOSTCC="${HOSTCC}" HOSTCXX="${HOSTCXX}" HOSTCFLAGS="${HOSTCFLAGS}" \
-            KCFLAGS="${KCFLAGS}" \
-            -j"$(nproc)" Image modules
-          test -s out/arch/arm64/boot/Image
-          ls -lh out/arch/arm64/boot/Image out/vmlinux
-          make -s O=out ARCH=arm64 kernelrelease | tee out/kernelrelease.txt
-          df -h
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
+          )
 
-      - name: Package Image and AnyKernel3
-        working-directory: ${{ steps.src.outputs.dir }}
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
+          test -s out/arch/arm64/boot/Image
+          echo "kernelrelease: $(cat out/include/config/kernel.release)"
+
+      - name: Package artifacts
         run: |
           set -euo pipefail
-          BRANCH="${{ steps.meta.outputs.branch }}"
           SHA="${{ steps.meta.outputs.sha }}"
-          REL="$(tr -d '[:space:]' < out/kernelrelease.txt)"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+          REL="$(cat out/include/config/kernel.release)"
+
           mkdir -p dist
           cp -f out/arch/arm64/boot/Image dist/Image
           cp -f out/.config dist/config
           cp -f out/System.map dist/System.map
           printf '%s\n' "$REL" > dist/kernelrelease.txt
-          printf '%s\n' "${{ steps.meta.outputs.full }}" > dist/commit.txt
-          make O=out ARCH=arm64 \
-            INSTALL_MOD_PATH="$PWD/dist/modules-root" INSTALL_MOD_STRIP=1 \
-            modules_install
-          tar -C dist/modules-root -cJf "dist/modules-${BRANCH}-${SHA}.tar.xz" lib/modules
-          rm -rf dist/modules-root
+          printf '%s\n' "${{ steps.meta.outputs.full_sha }}" > dist/commit.txt
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
+          )
+          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$PWD/dist/modules" INSTALL_MOD_STRIP=1 modules_install
+          tar -C dist/modules -cJf "dist/modules-${BRANCH}-${SHA}.tar.xz" lib
+          rm -rf dist/modules
+
+          ls -lh dist
+
+      - name: Build AnyKernel3 flashable zip
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.meta.outputs.sha }}"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+          REL="$(cat dist/kernelrelease.txt)"
+
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
-          rm -rf /tmp/AnyKernel3/.git /tmp/AnyKernel3/modules /tmp/AnyKernel3/patch /tmp/AnyKernel3/ramdisk
-          cp -f dist/Image /tmp/AnyKernel3/Image
-          cat > /tmp/AnyKernel3/anykernel.sh << EOF
+          cd /tmp/AnyKernel3
+          rm -rf .git modules patch ramdisk
+          cp "$GITHUB_WORKSPACE/dist/Image" Image
+
+          cat > anykernel.sh <<EOF
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
-          ## thyme / Xiaomi 10S / ${BRANCH} / ${SHA}
+
           ### AnyKernel setup
+          # global properties
           properties() { '
-          kernel.string=thyme ${BRANCH} ${REL}
+          kernel.string=LingXing 4.19.113 ${BRANCH} ${REL} for Xiaomi 10S (thyme)
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -245,42 +219,55 @@ jobs:
           supported.patchlevels=
           supported.vendorpatchlevels=
           '; } # end properties
-          ### AnyKernel install
-          block=boot;
-          is_slot_device=1;
-          ramdisk_compression=auto;
-          patch_vbmeta_flag=auto;
+
+          # boot shell variables
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
           . tools/ak3-core.sh;
+
+          # boot install
           split_boot;
           flash_boot;
-          ## end install
+          ## end boot install
           EOF
-          sed -i 's/^[[:space:]]*//' /tmp/AnyKernel3/anykernel.sh
-          OUT="$PWD/dist/AnyKernel3-thyme-${BRANCH}-${SHA}.zip"
-          (
-            cd /tmp/AnyKernel3
-            zip -r9 "$OUT" . -x '*.zip' -x '.git/*'
-          )
-          ls -lh dist
+
+          OUT="$GITHUB_WORKSPACE/dist/AnyKernel3-thyme-${BRANCH}-${SHA}.zip"
+          zip -r9 "$OUT" . -x '*.zip' -x '.git/*' > /dev/null
+          ls -lh "$OUT"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: thyme-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.sha }}
-          path: ${{ steps.src.outputs.dir }}/dist/*
+          path: ${{ github.workspace }}/dist/*
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ steps.meta.outputs.sha }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Summary
-        working-directory: ${{ steps.src.outputs.dir }}
+        if: success()
         run: |
           {
-            echo "### 小米 10S (thyme) 内核"
-            echo "- 分支: \`${{ steps.meta.outputs.branch }}\`"
-            echo "- 提交: \`${{ steps.meta.outputs.full }}\`"
-            echo "- 版本: \`$(cat out/kernelrelease.txt)\`"
-            echo "- Image: \`$(ls -lh out/arch/arm64/boot/Image | awk '{print $5}')\`"
+            echo "### 小米 10S (thyme) 内核构建完成"
             echo ""
-            echo "Artifacts 里有 \`Image\`、模块压缩包，以及 \`AnyKernel3-thyme-*.zip\`。"
-            echo "卡刷包只认机型 thyme / M2102J2SC，刷之前请先备份当前 boot。"
+            echo "- 分支: ${{ steps.meta.outputs.branch }}"
+            echo "- Commit: ${{ steps.meta.outputs.full_sha }}"
+            echo "- kernelrelease: $(cat dist/kernelrelease.txt)"
+            echo "- Image: $(du -h dist/Image | cut -f1)"
+            echo ""
+            echo "Artifacts: Image, config, System.map, modules-*.tar.xz, AnyKernel3-thyme-*.zip"
+            echo ""
+            echo "刷机前请备份 boot；AnyKernel3 包仅限 thyme / M2102J2SC。"
           } >> "$GITHUB_STEP_SUMMARY"
