@@ -35,7 +35,7 @@ concurrency:
 env:
   ARCH: arm64
   TARGET_PRODUCT: thyme
-  LOCALVERSION: ""
+  LOCALVERSION: "-g2fa56c8814a6"
   LC_ALL: C
   KBUILD_BUILD_USER: lingxing
   KBUILD_BUILD_HOST: github-actions
@@ -136,6 +136,25 @@ jobs:
           PY
           grep -n 'selinux_policy' security/selinux/ling_runtime50_policy.c | head -n 5
 
+          # Stock vendor modules (wlan, rmnet, ...) were built against the original
+          # tree; our source/config changes make genksyms CRCs differ.  Downgrade
+          # "disagrees about version of symbol" from fatal to ignored, like the
+          # thyme 4.19.157 custom builds do.
+          python3 - <<'PY'
+          import pathlib
+          mp = pathlib.Path("kernel/module.c")
+          ms = mp.read_text()
+          if "disagrees about version of symbol %s (ignored)" not in ms:
+              i = ms.find("bad_version:")
+              if i >= 0:
+                  j = ms.find("return 0;", i)
+                  if j >= 0 and j - i < 500:
+                      ms = ms[:j] + "return 1;" + ms[j + len("return 0;"):]
+                      ms = ms.replace("disagrees about version of symbol %s\\n", "disagrees about version of symbol %s (ignored)\\n", 1)
+                      mp.write_text(ms)
+          PY
+          grep -n 'disagrees about version' kernel/module.c | head -n 3
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -159,6 +178,10 @@ jobs:
             --disable DEBUG_INFO_REDUCED \
             --disable DEBUG_INFO_SPLIT \
             --disable LOCALVERSION_AUTO
+
+          # Match the stock module vermagic again (the fork's defconfig disabled it).
+          ./scripts/config --file out/.config --enable MODVERSIONS
+          ./scripts/config --file out/.config --enable MODULE_FORCE_LOAD
 
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
