@@ -39,7 +39,13 @@ env:
   CROSS_COMPILE_ARM32: arm-linux-gnueabi-
   CLANG_TRIPLE: aarch64-linux-gnu-
   CC: clang-14
-  LLVM_IAS: "1"
+  AS: aarch64-linux-gnu-as
+  LD: ld.lld-14
+  AR: llvm-ar-14
+  NM: llvm-nm-14
+  OBJCOPY: llvm-objcopy-14
+  OBJDUMP: llvm-objdump-14
+  STRIP: llvm-strip-14
   HOSTCC: gcc
   HOSTCXX: g++
   HOSTCFLAGS: -fcommon
@@ -63,6 +69,7 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache || true
           sudo apt-get clean
           df -h
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -100,6 +107,7 @@ jobs:
             echo "dir=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_OUTPUT"
             echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Record commit
         id: meta
         working-directory: ${{ steps.src.outputs.dir }}
@@ -108,6 +116,7 @@ jobs:
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "full=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=${{ steps.src.outputs.branch }}" >> "$GITHUB_OUTPUT"
+
       - name: Install toolchain
         run: |
           set -euo pipefail
@@ -121,6 +130,7 @@ jobs:
           clang-14 --version
           aarch64-linux-gnu-as --version | head -1
           arm-linux-gnueabi-as --version | head -1
+
       - name: Configure thyme_user_defconfig
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
@@ -130,7 +140,13 @@ jobs:
             O=out
             ARCH=arm64
             CC="${CC}"
-            LLVM_IAS="${LLVM_IAS}"
+            AS="${AS}"
+            LD="${LD}"
+            AR="${AR}"
+            NM="${NM}"
+            OBJCOPY="${OBJCOPY}"
+            OBJDUMP="${OBJDUMP}"
+            STRIP="${STRIP}"
             CLANG_TRIPLE="${CLANG_TRIPLE}"
             CROSS_COMPILE="${CROSS_COMPILE}"
             CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}"
@@ -139,8 +155,6 @@ jobs:
             HOSTCFLAGS="${HOSTCFLAGS}"
           )
           make "${MAKE_CFG[@]}" vendor/thyme_user_defconfig
-          # 免费 runner 磁盘大约 14GB，带 DEBUG_INFO 的高通 4.19 树很容易编到一半写满。
-          # Image 本身不包含这些调试符号，关掉不影响刷机。
           ./scripts/config --file out/.config \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_REDUCED \
@@ -165,13 +179,20 @@ jobs:
           if [ -f drivers/kernelsu/Kconfig ] && grep -qE '^config KSU_SUSFS$' drivers/kernelsu/Kconfig; then
             grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "CONFIG_KSU_SUSFS 没有打开"; exit 1; }
           fi
+
       - name: Build Image and modules
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
           set -euo pipefail
           make O=out ARCH=arm64 \
             CC="${CC}" \
-            LLVM_IAS="${LLVM_IAS}" \
+            AS="${AS}" \
+            LD="${LD}" \
+            AR="${AR}" \
+            NM="${NM}" \
+            OBJCOPY="${OBJCOPY}" \
+            OBJDUMP="${OBJDUMP}" \
+            STRIP="${STRIP}" \
             CLANG_TRIPLE="${CLANG_TRIPLE}" \
             CROSS_COMPILE="${CROSS_COMPILE}" \
             CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}" \
@@ -182,6 +203,7 @@ jobs:
           ls -lh out/arch/arm64/boot/Image out/vmlinux
           make -s O=out ARCH=arm64 kernelrelease | tee out/kernelrelease.txt
           df -h
+
       - name: Package Image and AnyKernel3
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
@@ -231,7 +253,6 @@ jobs:
           flash_boot;
           ## end install
           EOF
-          # heredoc 会带上与脚本相同的缩进，收成顶格，AK3 才认 properties
           sed -i 's/^[[:space:]]*//' /tmp/AnyKernel3/anykernel.sh
           OUT="$PWD/dist/AnyKernel3-thyme-${BRANCH}-${SHA}.zip"
           (
@@ -239,6 +260,7 @@ jobs:
             zip -r9 "$OUT" . -x '*.zip' -x '.git/*'
           )
           ls -lh dist
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
