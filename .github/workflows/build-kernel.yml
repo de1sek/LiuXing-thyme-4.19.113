@@ -100,6 +100,15 @@ jobs:
           grep -q 'CONFIG_EXFAT_FS' fs/Makefile || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> fs/Makefile
           ls fs/exfat | head -n 5
 
+      - name: Add NoMount (maxsteeel/nomount)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/maxsteeel/nomount.git "$GITHUB_WORKSPACE/NoMount"
+          cd "$GITHUB_WORKSPACE"
+          bash NoMount/kernel/setup.sh cd1cc931bafe07aafa42a5836fcaef0175a9d05a
+          grep -n nomount fs/Makefile | tail -n 3
+          grep -n nomount fs/Kconfig | tail -n 3
+
       - name: Install build dependencies
         run: |
           set -euo pipefail
@@ -198,6 +207,8 @@ jobs:
           ./scripts/config --file out/.config --enable MODVERSIONS
           ./scripts/config --file out/.config --enable MODULE_FORCE_LOAD
           ./scripts/config --file out/.config --enable EXFAT_FS
+          ./scripts/config --file out/.config --enable ENERGY_MODEL
+          ./scripts/config --file out/.config --enable NOMOUNT
 
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
@@ -211,7 +222,13 @@ jobs:
           make "${MAKE_ARGS[@]}" olddefconfig
 
           echo '----- relevant .config -----'
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO)' out/.config || true
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then
+            echo 'CONFIG_ENERGY_MODEL missing after olddefconfig, re-enabling'
+            ./scripts/config --file out/.config --enable ENERGY_MODEL
+            make "${MAKE_ARGS[@]}" olddefconfig
+          fi
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
 
       - name: Build Image and modules
         run: |
@@ -233,6 +250,7 @@ jobs:
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
           test -s out/arch/arm64/boot/Image
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
+          strings out/vmlinux | grep -m1 -i nomount || true
 
       - name: Package artifacts
         run: |
