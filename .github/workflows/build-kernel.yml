@@ -85,6 +85,21 @@ jobs:
           echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
 
+      - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/exfat-src
+          git init -q /tmp/exfat-src
+          cd /tmp/exfat-src
+          git remote add origin https://github.com/Official-Ayrton990/android_kernel_xiaomi_sm8250.git
+          git fetch -q --depth 1 --filter=blob:none origin 16a62039c3130510e130386add450e5ade5ae125
+          git checkout -q FETCH_HEAD -- fs/exfat
+          cp -a fs/exfat "$GITHUB_WORKSPACE/fs/exfat"
+          cd "$GITHUB_WORKSPACE"
+          grep -q 'fs/exfat/Kconfig' fs/Kconfig || printf '\nsource "fs/exfat/Kconfig"\n' >> fs/Kconfig
+          grep -q 'CONFIG_EXFAT_FS' fs/Makefile || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> fs/Makefile
+          ls fs/exfat | head -n 5
+
       - name: Install build dependencies
         run: |
           set -euo pipefail
@@ -182,6 +197,7 @@ jobs:
           # Match the stock module vermagic again (the fork's defconfig disabled it).
           ./scripts/config --file out/.config --enable MODVERSIONS
           ./scripts/config --file out/.config --enable MODULE_FORCE_LOAD
+          ./scripts/config --file out/.config --enable EXFAT_FS
 
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
