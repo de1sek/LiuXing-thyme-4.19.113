@@ -1,3 +1,12 @@
+# Build the Xiaomi 10S (thyme) Linux 4.19.113 kernel with GitHub Actions.
+# The make command mirrors the original author's clang-14 build example:
+#   make O=out ARCH=arm64 CC=clang-14 CROSS_COMPILE=aarch64-linux-gnu- \
+#        CROSS_COMPILE_ARM32=arm-linux-gnueabi- GCC_TOOLCHAIN_DIR=... \
+#        HOSTCC=gcc HOSTCXX=g++ HOSTCFLAGS=-fcommon \
+#        KCFLAGS=-Wno-error=unused-but-set-variable -j$(nproc) Image
+#
+# Put this file at .github/workflows/build-kernel.yml in the repository.
+
 name: Build thyme kernel
 
 on:
@@ -105,6 +114,24 @@ jobs:
           # one-line fix: append the CROSS_COMPILE prefix to --prefix.
           sed -i 's|--prefix=$(GCC_TOOLCHAIN_DIR)|--prefix=$(GCC_TOOLCHAIN_DIR)$(notdir $(CROSS_COMPILE))|' Makefile
           grep -n -- '--prefix=' Makefile
+
+          # Linux 4.19.113 also predates the selinux_policy split. The CONFIG_KSU path
+          # in ling_runtime50_policy.c needs struct selinux_policy and backup_sepolicy,
+          # which only exist in ling_env_hide.c (built only with CONFIG_LING_ENV_HIDE).
+          # Provide the 4.19-compatible definition where the KSU path is used.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("security/selinux/ling_runtime50_policy.c")
+          s = p.read_text()
+          if "#include <linux/version.h>" not in s:
+              s = s.replace("#include <linux/slab.h>\n", "#include <linux/slab.h>\n#include <linux/version.h>\n", 1)
+          old = "extern struct selinux_policy *backup_sepolicy;"
+          new = "struct selinux_policy { struct policydb policydb; struct sidtab *sidtab; };\nstruct selinux_policy *backup_sepolicy;"
+          if old in s:
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+          PY
+          grep -n 'selinux_policy' security/selinux/ling_runtime50_policy.c | head -n 5
 
           MAKE_ARGS=(
             O=out
