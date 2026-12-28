@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           git clone --depth 1 https://github.com/maxsteeel/nomount.git "$GITHUB_WORKSPACE/NoMount"
           cd "$GITHUB_WORKSPACE"
-          bash NoMount/kernel/setup.sh cd1cc931bafe07aafa42a5836fcaef0175a9d05a
+          bash NoMount/kernel/setup.sh 76dd549067e6b17eab588fd16cb88984cbe1f517
           grep -n nomount fs/Makefile | tail -n 3
           grep -n nomount fs/Kconfig | tail -n 3
 
