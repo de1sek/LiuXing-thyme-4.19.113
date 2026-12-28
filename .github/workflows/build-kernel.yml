@@ -1,10 +1,3 @@
-# 小米 10S (thyme / M2102J2SC) 内核 4.19.113
-# 分支 sukisu-nova = SukiSU-Nova #57 + SUSFS v2.4.0
-#
-# 两种放法都可以：
-# 1. 放进内核仓库的 .github/workflows/ ，推到 sukisu-nova 会自动编当前分支
-# 2. 单独建一个空仓库只放这个文件，然后在 Actions 里 Run workflow
-#    默认去拉 de1sek/LiuXing-thyme-4.19.113 的 sukisu-nova
 name: Build thyme kernel
 
 on:
@@ -44,7 +37,9 @@ env:
   ARCH: arm64
   CROSS_COMPILE: aarch64-linux-gnu-
   CROSS_COMPILE_ARM32: arm-linux-gnueabi-
+  CLANG_TRIPLE: aarch64-linux-gnu-
   CC: clang-14
+  LLVM_IAS: "1"
   HOSTCC: gcc
   HOSTCXX: g++
   HOSTCFLAGS: -fcommon
@@ -68,7 +63,6 @@ jobs:
             /usr/local/.ghcup /opt/hostedtoolcache || true
           sudo apt-get clean
           df -h
-
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -106,7 +100,6 @@ jobs:
             echo "dir=$GITHUB_WORKSPACE/kernel" >> "$GITHUB_OUTPUT"
             echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           fi
-
       - name: Record commit
         id: meta
         working-directory: ${{ steps.src.outputs.dir }}
@@ -115,7 +108,6 @@ jobs:
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "full=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "branch=${{ steps.src.outputs.branch }}" >> "$GITHUB_OUTPUT"
-
       - name: Install toolchain
         run: |
           set -euo pipefail
@@ -129,15 +121,24 @@ jobs:
           clang-14 --version
           aarch64-linux-gnu-as --version | head -1
           arm-linux-gnueabi-as --version | head -1
-
       - name: Configure thyme_user_defconfig
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
           set -euo pipefail
-          make O=out ARCH=arm64 CC="${CC}" CROSS_COMPILE="${CROSS_COMPILE}" \
-            HOSTCC="${HOSTCC}" HOSTCXX="${HOSTCXX}" HOSTCFLAGS="${HOSTCFLAGS}" \
-            vendor/thyme_user_defconfig
-
+          rm -rf out
+          MAKE_CFG=(
+            O=out
+            ARCH=arm64
+            CC="${CC}"
+            LLVM_IAS="${LLVM_IAS}"
+            CLANG_TRIPLE="${CLANG_TRIPLE}"
+            CROSS_COMPILE="${CROSS_COMPILE}"
+            CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}"
+            HOSTCC="${HOSTCC}"
+            HOSTCXX="${HOSTCXX}"
+            HOSTCFLAGS="${HOSTCFLAGS}"
+          )
+          make "${MAKE_CFG[@]}" vendor/thyme_user_defconfig
           # 免费 runner 磁盘大约 14GB，带 DEBUG_INFO 的高通 4.19 树很容易编到一半写满。
           # Image 本身不包含这些调试符号，关掉不影响刷机。
           ./scripts/config --file out/.config \
@@ -145,7 +146,6 @@ jobs:
             --disable DEBUG_INFO_REDUCED \
             --disable DEBUG_INFO_SPLIT \
             --disable LOCALVERSION_AUTO
-
           enable_if() {
             if grep -qE "^config ${1}$" drivers/kernelsu/Kconfig; then
               ./scripts/config --file out/.config --enable "$1"
@@ -156,25 +156,23 @@ jobs:
             enable_if KSU_SUSFS
             enable_if KSU_SUSFS_INLINE_HOOK
           fi
-
-          make O=out ARCH=arm64 CC="${CC}" CROSS_COMPILE="${CROSS_COMPILE}" olddefconfig
-
+          make "${MAKE_CFG[@]}" olddefconfig
           echo "----- config -----"
           grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|# CONFIG_DEBUG_INFO|# CONFIG_KSU)' out/.config || true
-
           if [ -f drivers/kernelsu/Kconfig ] && grep -qE '^config KSU$' drivers/kernelsu/Kconfig; then
             grep -q '^CONFIG_KSU=y' out/.config || { echo "CONFIG_KSU 没有打开"; exit 1; }
           fi
           if [ -f drivers/kernelsu/Kconfig ] && grep -qE '^config KSU_SUSFS$' drivers/kernelsu/Kconfig; then
             grep -q '^CONFIG_KSU_SUSFS=y' out/.config || { echo "CONFIG_KSU_SUSFS 没有打开"; exit 1; }
           fi
-
       - name: Build Image and modules
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
           set -euo pipefail
           make O=out ARCH=arm64 \
             CC="${CC}" \
+            LLVM_IAS="${LLVM_IAS}" \
+            CLANG_TRIPLE="${CLANG_TRIPLE}" \
             CROSS_COMPILE="${CROSS_COMPILE}" \
             CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32}" \
             HOSTCC="${HOSTCC}" HOSTCXX="${HOSTCXX}" HOSTCFLAGS="${HOSTCFLAGS}" \
@@ -184,7 +182,6 @@ jobs:
           ls -lh out/arch/arm64/boot/Image out/vmlinux
           make -s O=out ARCH=arm64 kernelrelease | tee out/kernelrelease.txt
           df -h
-
       - name: Package Image and AnyKernel3
         working-directory: ${{ steps.src.outputs.dir }}
         run: |
@@ -198,13 +195,11 @@ jobs:
           cp -f out/System.map dist/System.map
           printf '%s\n' "$REL" > dist/kernelrelease.txt
           printf '%s\n' "${{ steps.meta.outputs.full }}" > dist/commit.txt
-
           make O=out ARCH=arm64 \
             INSTALL_MOD_PATH="$PWD/dist/modules-root" INSTALL_MOD_STRIP=1 \
             modules_install
           tar -C dist/modules-root -cJf "dist/modules-${BRANCH}-${SHA}.tar.xz" lib/modules
           rm -rf dist/modules-root
-
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
           rm -rf /tmp/AnyKernel3/.git /tmp/AnyKernel3/modules /tmp/AnyKernel3/patch /tmp/AnyKernel3/ramdisk
           cp -f dist/Image /tmp/AnyKernel3/Image
@@ -212,7 +207,6 @@ jobs:
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
           ## thyme / Xiaomi 10S / ${BRANCH} / ${SHA}
-
           ### AnyKernel setup
           properties() { '
           kernel.string=thyme ${BRANCH} ${REL}
@@ -227,15 +221,12 @@ jobs:
           supported.patchlevels=
           supported.vendorpatchlevels=
           '; } # end properties
-
           ### AnyKernel install
           block=boot;
           is_slot_device=1;
           ramdisk_compression=auto;
           patch_vbmeta_flag=auto;
-
           . tools/ak3-core.sh;
-
           split_boot;
           flash_boot;
           ## end install
@@ -248,7 +239,6 @@ jobs:
             zip -r9 "$OUT" . -x '*.zip' -x '.git/*'
           )
           ls -lh dist
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
