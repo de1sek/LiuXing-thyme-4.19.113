@@ -47,7 +47,10 @@ env:
   HOSTCC: gcc
   HOSTCXX: g++
   HOSTCFLAGS: -fcommon
-  KCFLAGS: -Wno-error=unused-but-set-variable
+  KCFLAGS: -Wno-error=unused-but-set-variable -DCONFIG_LING_ENV_HIDE=1
+  # The 4.19 selinux hooks expect the ling_env_hide implementation when CONFIG_KSU
+  # is on; that object is only built with CONFIG_LING_ENV_HIDE (no Kconfig symbol).
+  CONFIG_LING_ENV_HIDE: "y"
 
 jobs:
   build:
