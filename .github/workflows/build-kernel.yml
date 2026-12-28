@@ -39,7 +39,7 @@ env:
   CROSS_COMPILE_ARM32: arm-linux-gnueabi-
   CLANG_TRIPLE: aarch64-linux-gnu-
   CC: clang-14
-  AS: aarch64-linux-gnu-as
+  LLVM_IAS: "1"
   LD: ld.lld-14
   AR: llvm-ar-14
   NM: llvm-nm-14
@@ -136,11 +136,13 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf out
+          sed -i 's/-no-integrated-as//g' Makefile
+          [ -f arch/arm64/Makefile ] && sed -i 's/-no-integrated-as//g' arch/arm64/Makefile
           MAKE_CFG=(
             O=out
             ARCH=arm64
             CC="${CC}"
-            AS="${AS}"
+            LLVM_IAS="${LLVM_IAS}"
             LD="${LD}"
             AR="${AR}"
             NM="${NM}"
@@ -186,7 +188,7 @@ jobs:
           set -euo pipefail
           make O=out ARCH=arm64 \
             CC="${CC}" \
-            AS="${AS}" \
+            LLVM_IAS="${LLVM_IAS}" \
             LD="${LD}" \
             AR="${AR}" \
             NM="${NM}" \
