@@ -179,6 +179,26 @@ jobs:
           PY
           grep -n 'disagrees about version' kernel/module.c | head -n 3
 
+          # Touch sampling boost: default Touch_Game_Mode=1 and always apply the
+          # dynamic scan frequency command (0xc0 0x0a 0x01), instead of only when
+          # the DT has fts,support-dynamic-scan-freq.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/input/touchscreen/fts_521/fts.c")
+          s = p.read_text()
+          old1 = "\tfts_init_touchmode_data();\n#endif\n"
+          new1 = "\tfts_init_touchmode_data();\n\tfts_set_cur_value(Touch_Game_Mode, 1);\n#endif\n"
+          if old1 in s and "fts_set_cur_value(Touch_Game_Mode, 1);" not in s:
+              s = s.replace(old1, new1, 1)
+          old2 = "\t\tif (fts_info->board->support_dsf)\n\t\t\tfts_switch_dynamic_scan_freq(fts_info->gamemode_enable);\n"
+          new2 = "\t\t/* forced: always apply dynamic scan freq */\n\t\tfts_switch_dynamic_scan_freq(fts_info->gamemode_enable);\n"
+          if old2 in s:
+              s = s.replace(old2, new2, 1)
+          p.write_text(s)
+          print("touch patch applied:", "fts_set_cur_value(Touch_Game_Mode, 1);" in s)
+          PY
+          grep -n 'fts_set_cur_value(Touch_Game_Mode, 1)' drivers/input/touchscreen/fts_521/fts.c
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -210,6 +230,29 @@ jobs:
           ./scripts/config --file out/.config --enable ENERGY_MODEL
           ./scripts/config --file out/.config --enable NOMOUNT
 
+          # Optional safe performance pass: turn off debug-only accounting/checks.
+          ./scripts/config --file out/.config \
+            --disable DEBUG_LIST \
+            --disable SCHEDSTATS \
+            --disable PROFILING \
+            --disable DYNAMIC_DEBUG \
+            --disable IPC_LOGGING \
+            --disable DEBUG_ALIGN_RODATA \
+            --disable IOMMU_DEBUG \
+            --disable IOMMU_DEBUG_TRACKING \
+            --disable IOMMU_TESTS \
+            --disable MHI_DEBUG \
+            --disable VIDEO_ADV_DEBUG \
+            --disable MMC_TEST \
+            --disable USB_EHSET_TEST_FIXTURE \
+            --disable USB_LINK_LAYER_TEST \
+            --disable CMA_DEBUGFS \
+            --disable QMP_DEBUGFS_CLIENT \
+            --disable REGMAP_ALLOW_WRITE_DEBUGFS \
+            --disable TOUCHSCREEN_ST_DEBUG_FS \
+            --disable SPMI_MSM_PMIC_ARB_DEBUG
+          ./scripts/config --file out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
+
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
             for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK; do
@@ -229,6 +272,7 @@ jobs:
           fi
           if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
           grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
+          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG)' out/.config || true
 
       - name: Build Image and modules
         run: |
