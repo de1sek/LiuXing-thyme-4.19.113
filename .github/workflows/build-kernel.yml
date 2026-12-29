@@ -272,6 +272,8 @@ jobs:
                       "\t\t\tu32 uv_new = uv_raw > " + str(uv) + " ? uv_raw - " + str(uv) + " : uv_raw;\n"
                       "\t\t\tdata = (data & ~GENMASK(11, 0)) | uv_new;\n"
                       "\t\t\twritel_relaxed(data, base_volt + i * lut_row_size);\n"
+                      "\t\t\tuv_new = readl_relaxed(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
+                      "\t\t\tpr_info(\"qcom_cpufreq_hw_uv: index=%u orig=%u after=%u\\n\", i, uv_raw, uv_new);\n"
                       "\t\t\tvolt = uv_new * 1000;\n"
                       "\t\t}\n"
                   )
