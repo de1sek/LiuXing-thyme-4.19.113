@@ -264,6 +264,8 @@ jobs:
               if "qcom_cpufreq_hw_uv" not in s:
                   if "#include <linux/delay.h>" not in s:
                       s = s.replace("#include <linux/kernel.h>\n", "#include <linux/kernel.h>\n#include <linux/delay.h>\n", 1)
+                  if "#include <soc/qcom/scm.h>" not in s:
+                      s = s.replace("#include <linux/delay.h>\n", "#include <linux/delay.h>\n#include <soc/qcom/scm.h>\n", 1)
                   old = ("\t\tdata = readl_relaxed(base_volt + i * lut_row_size);\n"
                          "\t\tvolt = (data & GENMASK(11, 0)) * 1000;\n"
                          "\t\tvc = data & GENMASK(21, 16);\n")
@@ -278,11 +280,20 @@ jobs:
                       "\t\t\tmdelay(1);\n"
                       "\t\t\tuv_new = readl(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
                       "\t\t\tpr_info(\"qcom_cpufreq_hw_uv: index=%u orig=%u after=%u\\n\", i, uv_raw, uv_new);\n"
+                      "\t\t\tif (uv_new == uv_raw) {\n"
+                      "\t\t\t\tint uv_ret = scm_io_write(c->volt_lut_phys + i * lut_row_size, data);\n"
+                      "\t\t\t\tmdelay(1);\n"
+                      "\t\t\t\tuv_new = readl(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
+                      "\t\t\t\tpr_info(\"qcom_cpufreq_hw_uv_scm: index=%u ret=%d after=%u\\n\", i, uv_ret, uv_new);\n"
+                      "\t\t\t}\n"
                       "\t\t\tvolt = uv_new * 1000;\n"
                       "\t\t}\n"
                   )
                   if old in s:
                       s = s.replace(old, new, 1)
+                      if "volt_lut_phys" not in s:
+                          s = s.replace("void __iomem *reg_bases[REG_ARRAY_SIZE];\n", "void __iomem *reg_bases[REG_ARRAY_SIZE];\n\tphys_addr_t volt_lut_phys;\n", 1)
+                          s = s.replace("\tfor (i = REG_ENABLE; i < REG_ARRAY_SIZE; i++)\n\t\tc->reg_bases[i] = base + offsets[i];\n", "\tfor (i = REG_ENABLE; i < REG_ARRAY_SIZE; i++)\n\t\tc->reg_bases[i] = base + offsets[i];\n\tc->volt_lut_phys = res->start + offsets[REG_VOLT_LUT_TABLE];\n", 1)
                       dold = ("\t\tdev_dbg(dev, \"index=%d freq=%d, core_count %d\\n\",\n"
                               "\t\t\ti, c->table[i].frequency, core_count);\n")
                       dnew = ("\t\tdev_info(dev, \"qcom_cpufreq_hw_uv: index=%d freq=%d, core_count %d, volt=%u\\n\",\n"
