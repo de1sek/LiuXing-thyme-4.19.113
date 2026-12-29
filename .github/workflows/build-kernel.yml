@@ -62,6 +62,10 @@ env:
   # is on; that object is only built with CONFIG_LING_ENV_HIDE (no Kconfig symbol).
   CONFIG_LING_ENV_HIDE: "y"
 
+  # CPU 降压：qcom-cpufreq-hw 的 voltage LUT 每档统一减 UNDERVOLT_MV 毫伏（0 = 关闭）。
+  # 先试 10~20；开机 dmesg | grep qcom_cpufreq_hw_uv 看是否生效。
+  UNDERVOLT_MV: "20"
+
 jobs:
   build:
     name: clang-14 Image (${{ github.event.inputs.branch || github.ref_name }})
@@ -247,6 +251,43 @@ jobs:
           print("cpu_limits stub:", "static inline void cpu_limits_set_level" in s)
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
+
+          # CPU 降压（实验）：qcom-cpufreq-hw 从硬件 REG_VOLT_LUT_TABLE 读电压 LUT 并登记 OPP。
+          # UNDERVOLT_MV>0 时把每个频点的 12-bit 电压值减 UNDERVOLT_MV(mV) 再写回 LUT，
+          # 同时把 dev_dbg 改成 dev_info 打印 volt（dmesg | grep qcom_cpufreq_hw_uv）。
+          python3 - <<'PY'
+          import os, pathlib
+          uv = int(os.environ.get("UNDERVOLT_MV", "0") or "0")
+          if uv > 0:
+              p = pathlib.Path("drivers/cpufreq/qcom-cpufreq-hw.c")
+              s = p.read_text()
+              if "qcom_cpufreq_hw_uv" not in s:
+                  old = ("\t\tdata = readl_relaxed(base_volt + i * lut_row_size);\n"
+                         "\t\tvolt = (data & GENMASK(11, 0)) * 1000;\n"
+                         "\t\tvc = data & GENMASK(21, 16);\n")
+                  new = old + (
+                      "\n\t\t/* CPU undervolt: subtract " + str(uv) + " mV from this voltage LUT entry and write it back */\n"
+                      "\t\t{\n"
+                      "\t\t\tu32 uv_raw = data & GENMASK(11, 0);\n"
+                      "\t\t\tu32 uv_new = uv_raw > " + str(uv) + " ? uv_raw - " + str(uv) + " : uv_raw;\n"
+                      "\t\t\tdata = (data & ~GENMASK(11, 0)) | uv_new;\n"
+                      "\t\t\twritel_relaxed(data, base_volt + i * lut_row_size);\n"
+                      "\t\t\tvolt = uv_new * 1000;\n"
+                      "\t\t}\n"
+                  )
+                  if old in s:
+                      s = s.replace(old, new, 1)
+                      dold = ("\t\tdev_dbg(dev, \"index=%d freq=%d, core_count %d\\n\",\n"
+                              "\t\t\ti, c->table[i].frequency, core_count);\n")
+                      dnew = ("\t\tdev_info(dev, \"qcom_cpufreq_hw_uv: index=%d freq=%d, core_count %d, volt=%u\\n\",\n"
+                              "\t\t\ti, c->table[i].frequency, core_count, volt);\n")
+                      if dold in s:
+                          s = s.replace(dold, dnew, 1)
+                      p.write_text(s)
+              print("cpu undervolt patch:", uv, "mV; applied:", "qcom_cpufreq_hw_uv" in s)
+          else:
+              print("cpu undervolt disabled (UNDERVOLT_MV=0)")
+          PY
 
           MAKE_ARGS=(
             O=out
