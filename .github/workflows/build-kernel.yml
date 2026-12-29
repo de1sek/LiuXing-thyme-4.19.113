@@ -226,6 +226,28 @@ jobs:
           PY
           grep -n 'fts_set_cur_value(Touch_Game_Mode, 1)' drivers/input/touchscreen/fts_521/fts.c
 
+          # 如果要关 CONFIG_CPU_THERMAL：cpu_cooling.o 不编译了，但 thermal_core.c 的
+          # cpu_limits_store() 还在调 cpu_limits_set_level()（Xiaomi 的 thermal_message 接口，
+          # 在 include/linux/cpu_cooling.h 里的声明是无条件的）→ vmlinux 链接报 undefined reference。
+          # 给 !CONFIG_CPU_THERMAL 补一个 static inline 空 stub 就能编过。
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("include/linux/cpu_cooling.h")
+          s = p.read_text()
+          if "static inline void cpu_limits_set_level" not in s:
+              old = "void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq);\n"
+              new = ("#ifdef CONFIG_CPU_THERMAL\n"
+                     "void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq);\n"
+                     "#else\n"
+                     "static inline void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq) { }\n"
+                     "#endif\n")
+              if old in s:
+                  s = s.replace(old, new, 1)
+                  p.write_text(s)
+          print("cpu_limits stub:", "static inline void cpu_limits_set_level" in s)
+          PY
+          grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -299,7 +321,7 @@ jobs:
           fi
           if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
           grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
-          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG)' out/.config || true
+          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE)' out/.config || true
 
       - name: Build Image and modules
         run: |
