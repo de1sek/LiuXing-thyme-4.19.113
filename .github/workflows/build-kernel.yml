@@ -64,7 +64,11 @@ env:
 
   # CPU 降压：qcom-cpufreq-hw 的 voltage LUT 每档统一减 UNDERVOLT_MV 毫伏（0 = 关闭）。
   # 先试 10~20；开机 dmesg | grep qcom_cpufreq_hw_uv 看是否生效。
-  UNDERVOLT_MV: "20"
+  UNDERVOLT_MV: "0"
+
+  # CPU 电压 regulator 试验：late_initcall 里 regulator_get("pm8150a_s7") + set_voltage。
+  # 0 = 关闭。先试 980 (mV)。
+  UV_REG_MV: "980"
 
 jobs:
   build:
@@ -281,10 +285,21 @@ jobs:
                       "\t\t\tuv_new = readl(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
                       "\t\t\tpr_info(\"qcom_cpufreq_hw_uv: index=%u orig=%u after=%u\\n\", i, uv_raw, uv_new);\n"
                       "\t\t\tif (uv_new == uv_raw) {\n"
-                      "\t\t\t\tint uv_ret = scm_io_write(c->volt_lut_phys + i * lut_row_size, data);\n"
+                      "\t\t\t\tstruct scm_desc uv_desc = {0};\n"
+                      "\t\t\t\tint uv_ret, uv_ret2;\n"
+                      "\t\t\t\tuv_ret = scm_io_write(c->volt_lut_phys + i * lut_row_size, data);\n"
                       "\t\t\t\tmdelay(1);\n"
                       "\t\t\t\tuv_new = readl(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
                       "\t\t\t\tpr_info(\"qcom_cpufreq_hw_uv_scm: index=%u ret=%d after=%u\\n\", i, uv_ret, uv_new);\n"
+                      "\t\t\t\tif (uv_ret) {\n"
+                      "\t\t\t\t\tuv_desc.args[0] = c->volt_lut_phys + i * lut_row_size;\n"
+                      "\t\t\t\t\tuv_desc.args[1] = data;\n"
+                      "\t\t\t\t\tuv_desc.arginfo = SCM_ARGS(2);\n"
+                      "\t\t\t\t\tuv_ret2 = scm_call2(SCM_SIP_FNID(SCM_SVC_IO, 0x2), &uv_desc);\n"
+                      "\t\t\t\t\tmdelay(1);\n"
+                      "\t\t\t\t\tuv_new = readl(base_volt + i * lut_row_size) & GENMASK(11, 0);\n"
+                      "\t\t\t\t\tpr_info(\"qcom_cpufreq_hw_uv_scm2: index=%u ret=%d after=%u\\n\", i, uv_ret2, uv_new);\n"
+                      "\t\t\t\t}\n"
                       "\t\t\t}\n"
                       "\t\t\tvolt = uv_new * 1000;\n"
                       "\t\t}\n"
@@ -304,6 +319,44 @@ jobs:
               print("cpu undervolt patch:", uv, "mV; applied:", "qcom_cpufreq_hw_uv" in s, "scm:", "phys_addr_t volt_lut_phys" in s)
           else:
               print("cpu undervolt disabled (UNDERVOLT_MV=0)")
+          PY
+
+          # CPU 电压 regulator 试验：在 late_initcall 里 regulator_get("pm8150a_s7")，
+          # 打印 before 电压，再 regulator_set_voltage(UV_REG_MV)。
+          python3 - <<'PY'
+          import os, pathlib
+          muv = int(os.environ.get("UV_REG_MV", "0") or "0")
+          if muv > 0:
+              p = pathlib.Path("drivers/cpufreq/qcom-cpufreq-hw.c")
+              s = p.read_text()
+              if "qcom_uv_reg_init" not in s:
+                  if "#include <linux/regulator/consumer.h>" not in s:
+                      s = s.replace("#include <linux/cpufreq.h>\n",
+                                    "#include <linux/cpufreq.h>\n#include <linux/regulator/consumer.h>\n", 1)
+                  s += (
+                      "\nstatic struct regulator *qcom_uv_reg;\n"
+                      "static int __init qcom_uv_reg_init(void)\n"
+                      "{\n"
+                      "\tint ret, v_before, v_after;\n"
+                      "\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
+                      "\tif (IS_ERR(qcom_uv_reg)) {\n"
+                      "\t\tpr_info(\"qcom_uv_reg: regulator_get failed: %ld\\n\", PTR_ERR(qcom_uv_reg));\n"
+                      "\t\tqcom_uv_reg = NULL;\n"
+                      "\t\treturn 0;\n"
+                      "\t}\n"
+                      "\tv_before = regulator_get_voltage(qcom_uv_reg);\n"
+                      "\tpr_info(\"qcom_uv_reg: before=%d uV\\n\", v_before);\n"
+                      "\tret = regulator_set_voltage(qcom_uv_reg, " + str(muv * 1000) + ", " + str(muv * 1000) + ");\n"
+                      "\tv_after = regulator_get_voltage(qcom_uv_reg);\n"
+                      "\tpr_info(\"qcom_uv_reg: set %d mV ret=%d after=%d uV\\n\", " + str(muv) + ", ret, v_after);\n"
+                      "\treturn 0;\n"
+                      "}\n"
+                      "late_initcall(qcom_uv_reg_init);\n"
+                  )
+                  p.write_text(s)
+              print("uv_reg patch:", muv, "mV; applied:", "qcom_uv_reg_init" in s)
+          else:
+              print("uv_reg disabled (UV_REG_MV=0)")
           PY
 
           MAKE_ARGS=(
