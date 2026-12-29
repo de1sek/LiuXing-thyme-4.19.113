@@ -291,7 +291,7 @@ jobs:
                   )
                   if old in s:
                       s = s.replace(old, new, 1)
-                      if "volt_lut_phys" not in s:
+                      if "phys_addr_t volt_lut_phys" not in s:
                           s = s.replace("void __iomem *reg_bases[REG_ARRAY_SIZE];\n", "void __iomem *reg_bases[REG_ARRAY_SIZE];\n\tphys_addr_t volt_lut_phys;\n", 1)
                           s = s.replace("\tfor (i = REG_ENABLE; i < REG_ARRAY_SIZE; i++)\n\t\tc->reg_bases[i] = base + offsets[i];\n", "\tfor (i = REG_ENABLE; i < REG_ARRAY_SIZE; i++)\n\t\tc->reg_bases[i] = base + offsets[i];\n\tc->volt_lut_phys = res->start + offsets[REG_VOLT_LUT_TABLE];\n", 1)
                       dold = ("\t\tdev_dbg(dev, \"index=%d freq=%d, core_count %d\\n\",\n"
@@ -301,7 +301,7 @@ jobs:
                       if dold in s:
                           s = s.replace(dold, dnew, 1)
                       p.write_text(s)
-              print("cpu undervolt patch:", uv, "mV; applied:", "qcom_cpufreq_hw_uv" in s)
+              print("cpu undervolt patch:", uv, "mV; applied:", "qcom_cpufreq_hw_uv" in s, "scm:", "phys_addr_t volt_lut_phys" in s)
           else:
               print("cpu undervolt disabled (UNDERVOLT_MV=0)")
           PY
