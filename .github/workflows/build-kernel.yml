@@ -39,8 +39,18 @@ env:
   LC_ALL: C
   KBUILD_BUILD_USER: lingxing
   KBUILD_BUILD_HOST: github-actions
+  # Fixed timestamp: without it include/generated/compile.h changes every run
+  # and defeats ccache for the files that include it.
+  KBUILD_BUILD_TIMESTAMP: "Thu Jan  1 00:00:00 UTC 2026"
 
-  CC: clang-14
+  # ccache: identical preprocessed source -> reuse object from the previous run.
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_SLOPPINESS: time_macros
+
+  CC: ccache clang-14
   CLANG_TRIPLE: aarch64-linux-gnu-
   CROSS_COMPILE: aarch64-linux-gnu-
   CROSS_COMPILE_ARM32: arm-linux-gnueabi-
@@ -85,6 +95,22 @@ jobs:
           echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          restore-keys: |
+            ccache-${{ steps.meta.outputs.branch }}-
+
+      - name: Restore previous out/ (incremental build)
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: out-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          restore-keys: |
+            out-${{ steps.meta.outputs.branch }}-
+
       - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
         run: |
           set -euo pipefail
@@ -114,12 +140,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang-14 \
+            clang-14 ccache \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
             bc bison flex libssl-dev libelf-dev \
             python3 cpio rsync kmod xz-utils zip
           clang-14 --version
+          ccache --version | head -n 1
           aarch64-linux-gnu-gcc --version | head -n 1
           arm-linux-gnueabi-gcc --version | head -n 1
 
@@ -213,7 +240,22 @@ jobs:
             KCFLAGS="$KCFLAGS"
           )
 
-          rm -rf out
+          # out/ 可能是 actions/cache 恢复的上一次构建（增量编译）；没有就从零开始。
+          if [ -f out/.srcmanifest ]; then
+            echo "incremental: reusing cached out/"
+            # 1) 先把全部源码 mtime 归零，否则 checkout 的“现在”会让 make 全量重编。
+            find . \( -path ./out -o -path ./.git \) -prune -o -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
+            # 2) 和上次构建时的源码清单对比，真正变过的文件 touch 回“现在”，交给 make 重编。
+            find . \( -path ./out -o -path ./.git \) -prune -o -type f -print0 | xargs -0 sha256sum > /tmp/src.sha256
+            awk 'NR==FNR{a[$2]=$1;next} (!($2 in a))||a[$2]!=$1{print $2}' out/.srcmanifest /tmp/src.sha256 | while read -r f; do [ -f "$f" ] && touch "$f"; done
+            cp /tmp/src.sha256 out/.srcmanifest
+          else
+            echo "clean build"
+            mkdir -p out
+            find . \( -path ./out -o -path ./.git \) -prune -o -type f -print0 | xargs -0 sha256sum > out/.srcmanifest
+          fi
+
+          # kbuild 的 fixdep 会按 include/config/*.h 的 mtime 只重编受配置影响的 .o。
           make "${MAKE_ARGS[@]}" vendor/thyme_user_defconfig
 
           # Keep the build reasonable in size/time and pin the version string.
@@ -230,27 +272,12 @@ jobs:
           ./scripts/config --file out/.config --enable ENERGY_MODEL
           ./scripts/config --file out/.config --enable NOMOUNT
 
-          # Optional safe performance pass: turn off debug-only accounting/checks.
-          ./scripts/config --file out/.config \
-            --disable DEBUG_LIST \
-            --disable SCHEDSTATS \
-            --disable PROFILING \
-            --disable DYNAMIC_DEBUG \
-            --disable IPC_LOGGING \
-            --disable DEBUG_ALIGN_RODATA \
-            --disable IOMMU_DEBUG \
-            --disable IOMMU_DEBUG_TRACKING \
-            --disable IOMMU_TESTS \
-            --disable MHI_DEBUG \
-            --disable VIDEO_ADV_DEBUG \
-            --disable MMC_TEST \
-            --disable USB_EHSET_TEST_FIXTURE \
-            --disable USB_LINK_LAYER_TEST \
-            --disable CMA_DEBUGFS \
-            --disable QMP_DEBUGFS_CLIENT \
-            --disable REGMAP_ALLOW_WRITE_DEBUGFS \
-            --disable TOUCHSCREEN_ST_DEBUG_FS \
-            --disable SPMI_MSM_PMIC_ARB_DEBUG
+          # NOTE: do NOT disable the debug options below any more (they are left
+          # at the stock defconfig value). Vendor modules are built against the
+          # stock config: e.g. CONFIG_DEBUG_LIST=n removes the exported
+          # __list_add_valid / __list_del_entry_valid symbols and then the vendor
+          # rmnet_shs / rmnet_perf fail to load with "Unknown symbol (err -2)".
+          # (Same risk for DYNAMIC_DEBUG / IPC_LOGGING / IOMMU_DEBUG ...)
           ./scripts/config --file out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
 
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
@@ -292,6 +319,7 @@ jobs:
           )
 
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
+          ccache -s || true
           test -s out/arch/arm64/boot/Image
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
           strings out/vmlinux | grep -m1 -i nomount || true
