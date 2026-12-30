@@ -34,7 +34,6 @@ concurrency:
 
 env:
   ARCH: arm64
-  TARGET_PRODUCT: thyme
   LOCALVERSION: "-g2fa56c8814a6"
   LC_ALL: C
   KBUILD_BUILD_USER: lingxing
@@ -62,7 +61,8 @@ env:
   # is on; that object is only built with CONFIG_LING_ENV_HIDE (no Kconfig symbol).
   CONFIG_LING_ENV_HIDE: "y"
 
-
+  # KernelPatch (KP) 的 superkey（kptools -s）。需要它才能用 kpatch 的超级调用；可以自己改。
+  KP_SUPERKEY: "thymeKpm2026"
 
 jobs:
   build:
@@ -234,10 +234,11 @@ jobs:
           PY
           grep -n 'fts_set_cur_value(Touch_Game_Mode, 1)' drivers/input/touchscreen/fts_521/fts.c
 
-          # 如果要关 CONFIG_CPU_THERMAL：cpu_cooling.o 不编译了，但 thermal_core.c 的
-          # cpu_limits_store() 还在调 cpu_limits_set_level()（Xiaomi 的 thermal_message 接口，
-          # 在 include/linux/cpu_cooling.h 里的声明是无条件的）→ vmlinux 链接报 undefined reference。
-          # 给 !CONFIG_CPU_THERMAL 补一个 static inline 空 stub 就能编过。
+          # 如果要关 CONFIG_CPU_THERMAL（thyme_user_defconfig 里是 is not set）：cpu_cooling.o 不编译了，
+          # 但 thermal_core.c 的 cpu_limits_store() 还在调 cpu_limits_set_level()（Xiaomi 的
+          # thermal_message 接口，include/linux/cpu_cooling.h 里的声明是无条件的）
+          # → vmlinux 链接报 undefined reference。给 !CONFIG_CPU_THERMAL 补一个 static inline
+          # 空 stub 就能编过。
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path("include/linux/cpu_cooling.h")
@@ -255,8 +256,6 @@ jobs:
           print("cpu_limits stub:", "static inline void cpu_limits_set_level" in s)
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
-
-        
 
           MAKE_ARGS=(
             O=out
@@ -314,14 +313,49 @@ jobs:
           # (Same risk for DYNAMIC_DEBUG / IPC_LOGGING / IOMMU_DEBUG ...)
           ./scripts/config --file out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
 
-          # Turn on KernelSU / SUSFS when the checked-out branch provides them.
+          # Turn on KernelSU / SUSFS / KPM when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
-            for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK; do
+            for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KPM; do
               if grep -qE "^[[:space:]]*config ${sym}$" drivers/kernelsu/Kconfig; then
                 ./scripts/config --file out/.config --enable "$sym"
               fi
             done
+            # KPM = SukiSU Kernel Patch Module（APatch 那套内核模块）。Kconfig 里
+            # depends on KSU && 64BIT，并 select KALLSYMS / KALLSYMS_ALL；非 GKI 还要
+            # 这两个，所以在开了 KPM 的分支里把 KALLSYMS* 也显式打开。
+            if grep -qE "^[[:space:]]*config KPM$" drivers/kernelsu/Kconfig; then
+              ./scripts/config --file out/.config --enable KALLSYMS --enable KALLSYMS_ALL
+            fi
           fi
+
+          # 4.19 上 KPM 还有第二道门：drivers/kernelsu/kernel_compat.h 里
+          #   #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+          #   #define KSU_CAN_USE_KPM
+          # 4.19 不满足 → 即使 CONFIG_KPM=y，KPM 的调用点 / extension 注册也会被
+          # 整体编掉（“regardless of CONFIG_KPM”），管理器就显示不支持。
+          # 上游 builtin 分支已把阈值放宽到 4.4，这里照它改成 4.4 即可。
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/kernelsu/kernel_compat.h")
+          if p.exists():
+              s = p.read_text()
+              old = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#define KSU_CAN_USE_KPM\n#endif"
+              new = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM\n#endif"
+              if old in s:
+                  s = s.replace(old, new, 1)
+                  p.write_text(s)
+              print("KSU_CAN_USE_KPM gate relaxed to 4.4:",
+                    "KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM" in s)
+          # Makefile 里那句提示原本写死“4.19=disabled”，改掉免得误判
+          pm = pathlib.Path("drivers/kernelsu/Makefile")
+          if pm.exists():
+              ms = pm.read_text()
+              if "$(info -- KPM is disabled: requires Linux 5.10+)" in ms:
+                  ms = ms.replace("$(info -- KPM is disabled: requires Linux 5.10+)",
+                                  "$(info -- KPM is enabled)")
+                  pm.write_text(ms)
+                  print("KPM Makefile message patched")
+          PY
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
@@ -332,8 +366,13 @@ jobs:
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
           if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
-          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE)' out/.config || true
+          if [ -f drivers/kernelsu/Kconfig ] && grep -qE "^[[:space:]]*config KPM$" drivers/kernelsu/Kconfig; then
+            if ! grep -q '^CONFIG_KPM=y' out/.config; then echo 'CONFIG_KPM missing after olddefconfig!'; exit 1; fi
+            grep -E '^(CONFIG_KPM|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL)=' out/.config || true
+          fi
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KPM|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
+          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG)' out/.config || true
+          grep -E '^(# )?CONFIG_(CPU_THERMAL|THERMAL_GOV_USER_SPACE|THERMAL)' out/.config || true
 
       - name: Build Image and modules
         run: |
@@ -391,6 +430,123 @@ jobs:
 
           ls -lh dist
 
+      - name: Install Arm GNU Toolchain (aarch64-none-elf, bare-metal)
+        run: |
+          set -euo pipefail
+          # KernelPatch 的 kpimg 必须用 ARM 裸机工具链编译（clang / Linux-target gcc 不行）。
+          cd /tmp
+          curl -fL --retry 3 -o arm-gnu-toolchain.tar.xz \
+            "https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf.tar.xz"
+          tar -xf arm-gnu-toolchain.tar.xz
+          echo "ARM_ELF_BIN=/tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin" >> "$GITHUB_ENV"
+          /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-gcc --version | head -n 1
+
+      - name: Inject KernelPatch kpimg into Image (KPM loader)
+        run: |
+          set -euo pipefail
+          # SukiSU 的 KPM 只是一座桥：kpm.c 找 __arm64_sys_truncate 发 supercall magic，
+          # 真正的 KPM 加载器在 KernelPatch 里。官方 KP 不认 SukiSU 的 magic，必须用
+          # SukiSU 定制 fork；且 release 的 kpimg(0.11-beta) 没有 KPM ABI v2，要用源码重编。
+          KP_SRC=/tmp/SukiSU_KernelPatch_patch
+          rm -rf "$KP_SRC"
+          curl -fL --retry 3 -o /tmp/kp.tar.gz \
+            "https://codeload.github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/tar.gz/refs/heads/main"
+          mkdir -p "$KP_SRC"
+          tar -xzf /tmp/kp.tar.gz -C "$KP_SRC" --strip-components=1
+
+          # ---- Linux 4.19 的 KernelPatch 修复 ----
+          # restore_map()：start 不是页对齐的（tcp_init_sock 跳板区），原代码从 start 直接按
+          # page_size 步进，跨到下一页时那页还是只读的；且 4.19 的 .text 用了 64KB CONT_PTE
+          # 连续页表项，只改组里一个 PTE 不刷整组 TLB → 早期卡 logo。
+          # 改成：按页对齐循环 + 对 contiguous 组整组改/还原。
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("/tmp/SukiSU_KernelPatch_patch/kernel/base/start.c")
+          s = p.read_text()
+          old = """void restore_map()
+{
+    if (map_restored) return;
+    map_restored = 1;
+
+    uint64_t start = kernel_va + start_preset.map_offset;
+    uint64_t end = start + start_preset.map_backup_len;
+    log_boot("Restore: %llx, %llx\\n", start, end);
+
+    for (uint64_t i = start; i < align_ceil(end, page_size); i += page_size) {
+        uint64_t *pte = pgtable_entry_kernel(i);
+        uint64_t orig = *pte;
+        *pte = (orig | PTE_DBM) & ~PTE_RDONLY;
+        flush_tlb_kernel_page(i);
+        for (uint64_t j = i; j >= start && j < end && j < i + page_size; j += 8) {
+            *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
+        }
+        *pte = orig;
+        flush_tlb_kernel_page(i);
+    }
+    flush_icache_all();
+}"""
+          new = """void restore_map()
+{
+    if (map_restored) return;
+    map_restored = 1;
+
+    uint64_t start = kernel_va + start_preset.map_offset;
+    uint64_t end = start + start_preset.map_backup_len;
+    uint64_t pstart = align_floor(start, page_size);
+    uint64_t pend = align_ceil(end, page_size);
+    log_boot("Restore: %llx, %llx\\n", start, end);
+
+    for (uint64_t i = pstart; i < pend;) {
+        uint64_t *pte = pgtable_entry_kernel(i);
+        uint64_t orig = *pte;
+        uint64_t gstart = i;
+        uint64_t gend = i + page_size;
+        if (pte_valid_cont(orig)) {
+            gstart = align_floor(i, CONT_PTE_SIZE);
+            gend = gstart + CONT_PTE_SIZE;
+        }
+
+        uint64_t saved[16];
+        int n = 0;
+        for (uint64_t k = gstart; k < gend; k += page_size)
+            saved[n++] = *pgtable_entry_kernel(k);
+        for (uint64_t k = gstart; k < gend; k += page_size) {
+            uint64_t *q = pgtable_entry_kernel(k);
+            *q = (*q | PTE_DBM) & ~PTE_RDONLY;
+        }
+        flush_tlb_kernel_range(gstart, gend);
+
+        uint64_t lo = gstart > start ? gstart : start;
+        uint64_t hi = gend < end ? gend : end;
+        for (uint64_t j = lo; j < hi; j += 8)
+            *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
+
+        n = 0;
+        for (uint64_t k = gstart; k < gend; k += page_size)
+            *pgtable_entry_kernel(k) = saved[n++];
+        flush_tlb_kernel_range(gstart, gend);
+
+        i = gend;
+    }
+    flush_icache_all();
+}"""
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+              print("restore_map 4.19 patch (align + CONT_PTE group) applied")
+          else:
+              print("restore_map 4.19 patch: pattern NOT FOUND")
+          PY
+
+          make -C "$KP_SRC/kernel" TARGET_COMPILE="$ARM_ELF_BIN/aarch64-none-elf-" ANDROID=1 -j"$(nproc)"
+          make -C "$KP_SRC/tools" -j"$(nproc)"
+          ls -l "$KP_SRC/kernel/kpimg" "$KP_SRC/tools/kptools"
+
+          "$KP_SRC/tools/kptools" -p -i dist/Image -k "$KP_SRC/kernel/kpimg" \
+            -s "$KP_SUPERKEY" -o dist/Image-kp
+          "$KP_SRC/tools/kptools" -l -i dist/Image-kp | head -20
+          ls -lh dist/Image dist/Image-kp
+
       - name: Build AnyKernel3 flashable zip
         run: |
           set -euo pipefail
@@ -401,7 +557,12 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
           cd /tmp/AnyKernel3
           rm -rf .git modules patch ramdisk
-          cp "$GITHUB_WORKSPACE/dist/Image" Image
+          if [ -s "$GITHUB_WORKSPACE/dist/Image-kp" ]; then
+            cp "$GITHUB_WORKSPACE/dist/Image-kp" Image
+            echo "AnyKernel3 uses KernelPatch-injected dist/Image-kp"
+          else
+            cp "$GITHUB_WORKSPACE/dist/Image" Image
+          fi
 
           cat > anykernel.sh <<EOF
           ### AnyKernel3 Ramdisk Mod Script
