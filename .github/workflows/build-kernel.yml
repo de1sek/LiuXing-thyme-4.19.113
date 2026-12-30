@@ -72,7 +72,7 @@ env:
 
   # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
-  UV_OFFSET_MV: "20"
+  UV_OFFSET_MV: "4"
 
 jobs:
   build:
