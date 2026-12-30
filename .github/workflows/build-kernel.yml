@@ -72,7 +72,7 @@ env:
 
   # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
-  UV_OFFSET_MV: "4"
+  UV_OFFSET_MV: "1"
 
 jobs:
   build:
@@ -401,6 +401,7 @@ jobs:
                       "\t\t\t\tif (qcom_uv_reg == NULL)\n"
                       "\t\t\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
                       "\t\t\t\tpr_info(\"qcom_uv2: regget=%d\\n\", IS_ERR(qcom_uv_reg) ? (int)PTR_ERR(qcom_uv_reg) : 0);\n"
+                      "\t\t\t\tpr_info(\"qcom_uv2: setcall index=%u uv_v=%u\\n\", index, uv_v);\n"
                       "\t\t\t\tif (IS_ERR(qcom_uv_reg))\n"
                       "\t\t\t\t\tpr_info(\"qcom_uv2: regulator_get %ld\\n\", PTR_ERR(qcom_uv_reg));\n"
                       "\t\t\t\telse\n"
