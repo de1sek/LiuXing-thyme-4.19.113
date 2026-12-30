@@ -72,8 +72,8 @@ jobs:
           if [ "$AVAIL_KB" -lt 20971520 ]; then
             echo "free disk: ${AVAIL_KB} KiB < 20 GiB, cleaning..."
             sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-              /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-              /opt/hostedtoolcache /usr/local/lib/node_modules
+              /usr/local/share/powershell /usr/local/lib/node_modules \
+              /usr/share/swift /usr/local/.ghcup /opt/hostedtoolcache
             sudo apt-get clean
           else
             echo "free disk: ${AVAIL_KB} KiB >= 20 GiB, skip cleanup"
@@ -102,17 +102,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: ccache-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: ccache-lto-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
-            ccache-${{ steps.meta.outputs.branch }}-
+            ccache-lto-${{ steps.meta.outputs.branch }}-
 
       - name: Restore previous out/ (incremental build)
         uses: actions/cache@v4
         with:
           path: out
-          key: out-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: out-lto-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
-            out-${{ steps.meta.outputs.branch }}-
+            out-lto-${{ steps.meta.outputs.branch }}-
 
       - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
         run: |
@@ -148,6 +148,8 @@ jobs:
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
             bc bison flex libssl-dev libelf-dev \
             python3 cpio rsync kmod xz-utils zip
+          echo "/usr/lib/llvm-14/bin" >> "$GITHUB_PATH"
+          /usr/lib/llvm-14/bin/llvm-nm --version | head -n 1
           clang-14 --version
           ld.lld-14 --version
           ccache --version | head -n 1
