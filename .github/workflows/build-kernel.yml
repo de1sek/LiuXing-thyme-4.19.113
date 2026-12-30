@@ -68,11 +68,11 @@ env:
 
   # CPU 电压 regulator 试验：late_initcall 里 regulator_get("pm8150a_s7") + set_voltage。
   # 0 = 关闭。先试 980 (mV)。
-  UV_REG_MV: "348"
+  UV_REG_MV: "0"
 
   # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
-  UV_OFFSET_MV: "0"
+  UV_OFFSET_MV: "1"
 
 jobs:
   build:
@@ -381,7 +381,7 @@ jobs:
               if "qcom_uv2" not in s:
                   if "#include <linux/regulator/consumer.h>" not in s:
                       s = s.replace("#include <linux/cpufreq.h>\n",
-                                    "#include <linux/cpufreq.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\n", 1)
+                                    "#include <linux/cpufreq.h>\n#include <linux/preempt.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\n", 1)
                   s = s.replace("\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n",
                                 "\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n\tu32 uv_volt[LUT_MAX_ENTRIES];\n", 1)
                   s = s.replace("\t\tvc = data & GENMASK(21, 16);\n",
@@ -395,7 +395,7 @@ jobs:
                       "\t\tunsigned int uv_idx = index;\n"
                       "\t\tunsigned int uv_v;\n"
                       "\t\tunsigned int uv_cur = readl_relaxed(c->reg_bases[REG_PERF_STATE]);\n"
-                      "\t\tpr_info(\"qcom_uv2: enter index=%u last=%u cur=%u\\n\", index, qcom_uv_last_v, uv_cur);\n"
+                      "\t\tpr_info(\"qcom_uv2: enter index=%u last=%u cur=%u atomic=%d intr=%d pc=%d\\n\", index, qcom_uv_last_v, uv_cur, in_atomic(), in_interrupt(), preempt_count());\n"
                       "\n"
                       "\t\tif (c->skip_data.skip && index == c->skip_data.high_temp_index)\n"
                       "\t\t\tuv_idx = c->skip_data.final_index;\n"
