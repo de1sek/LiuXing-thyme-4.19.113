@@ -381,7 +381,7 @@ jobs:
               if "qcom_uv2" not in s:
                   if "#include <linux/regulator/consumer.h>" not in s:
                       s = s.replace("#include <linux/cpufreq.h>\n",
-                                    "#include <linux/cpufreq.h>\n#include <linux/preempt.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\nstatic int qcom_uv_ready;\n", 1)
+                                    "#include <linux/cpufreq.h>\n#include <linux/preempt.h>\n#include <linux/workqueue.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\nstatic int qcom_uv_ready;\nstatic struct work_struct qcom_uv_work;\nstatic unsigned int qcom_uv_work_v;\n", 1)
                   s = s.replace("\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n",
                                 "\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n\tu32 uv_volt[LUT_MAX_ENTRIES];\n", 1)
                   s = s.replace("\t\tvc = data & GENMASK(21, 16);\n",
@@ -407,15 +407,10 @@ jobs:
                       "\t\t\t\tuv_v -= " + str(ov * 1000) + ";\n"
                       "\t\t\tqcom_uv2_pending = uv_v;\n"
                       "\t\t\tif (qcom_uv_ready && uv_v > qcom_uv_last_v) {\n"
-                      "\t\t\t\tif (qcom_uv_reg == NULL)\n"
-                      "\t\t\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
-                      "\t\t\t\tpr_info(\"qcom_uv2: regget=%d\\n\", IS_ERR(qcom_uv_reg) ? (int)PTR_ERR(qcom_uv_reg) : 0);\n"
-                      "\t\t\t\tpr_info(\"qcom_uv2: setcall index=%u uv_v=%u\\n\", index, uv_v);\n"
-                      "\t\t\t\tif (IS_ERR(qcom_uv_reg))\n"
-                      "\t\t\t\t\tpr_info(\"qcom_uv2: regulator_get %ld\\n\", PTR_ERR(qcom_uv_reg));\n"
-                      "\t\t\t\telse\n"
-                      "\t\t\t\t\tpr_info(\"qcom_uv2: pre index=%u volt=%u ret=%d\\n\", index, uv_v,\n"
-                      "\t\t\t\t\t\tregulator_set_voltage(qcom_uv_reg, uv_v, uv_v));\n"
+                      "\t\t\t\tqcom_uv_work_v = uv_v;\n"
+                      "\t\t\t\tschedule_work(&qcom_uv_work);\n"
+                      "\t\t\t\tflush_work(&qcom_uv_work);\n"
+                      "\t\t\t\tpr_info(\"qcom_uv2: queue pre idx=%u v=%u\\n\", index, uv_v);\n"
                       "\t\t\t}\n"
                       "\t\t}\n"
                       "\t}\n"
@@ -425,21 +420,30 @@ jobs:
                   post_anchor = "\tarch_set_freq_scale(policy->related_cpus,\n"
                   post = (
                       "\tif (qcom_uv_ready && qcom_uv2_pending && qcom_uv2_pending < qcom_uv_last_v) {\n"
-                      "\t\tif (qcom_uv_reg == NULL)\n"
-                      "\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
-                      "\t\tif (IS_ERR(qcom_uv_reg))\n"
-                      "\t\t\tpr_info(\"qcom_uv2: regulator_get %ld\\n\", PTR_ERR(qcom_uv_reg));\n"
-                      "\t\telse\n"
-                      "\t\t\tpr_info(\"qcom_uv2: post index=%u volt=%u ret=%d\\n\", index, qcom_uv2_pending,\n"
-                      "\t\t\t\tregulator_set_voltage(qcom_uv_reg, qcom_uv2_pending, qcom_uv2_pending));\n"
+                      "\t\tqcom_uv_work_v = qcom_uv2_pending;\n"
+                      "\t\tschedule_work(&qcom_uv_work);\n"
+                      "\t\tflush_work(&qcom_uv_work);\n"
+                      "\t\tpr_info(\"qcom_uv2: queue post idx=%u v=%u\\n\", index, qcom_uv2_pending);\n"
                       "\t}\n"
                       "\tqcom_uv_last_v = qcom_uv2_pending;\n"
                       "\n"
                   ) + post_anchor
                   if post_anchor in s:
                       s = s.replace(post_anchor, post, 1)
-                  s += ("\nstatic int __init qcom_uv_ready_init(void)\n"
+                  s += ("\nstatic void qcom_uv_work_fn(struct work_struct *work)\n"
                         "{\n"
+                        "\tint ret;\n"
+                        "\tif (qcom_uv_reg == NULL)\n"
+                        "\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
+                        "\tif (IS_ERR(qcom_uv_reg))\n"
+                        "\t\tret = (int)PTR_ERR(qcom_uv_reg);\n"
+                        "\telse\n"
+                        "\t\tret = regulator_set_voltage(qcom_uv_reg, qcom_uv_work_v, qcom_uv_work_v);\n"
+                        "\tpr_info(\"qcom_uv2: work volt=%u ret=%d\\n\", qcom_uv_work_v, ret);\n"
+                        "}\n"
+                        "static int __init qcom_uv_ready_init(void)\n"
+                        "{\n"
+                        "\tINIT_WORK(&qcom_uv_work, qcom_uv_work_fn);\n"
                         "\tqcom_uv_ready = 1;\n"
                         "\tpr_info(\"qcom_uv2: ready\\n\");\n"
                         "\treturn 0;\n"
