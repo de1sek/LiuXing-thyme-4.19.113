@@ -464,72 +464,72 @@ jobs:
           p = pathlib.Path("/tmp/SukiSU_KernelPatch_patch/kernel/base/start.c")
           s = p.read_text()
           old = """void restore_map()
-{
-    if (map_restored) return;
-    map_restored = 1;
-
-    uint64_t start = kernel_va + start_preset.map_offset;
-    uint64_t end = start + start_preset.map_backup_len;
-    log_boot("Restore: %llx, %llx\\n", start, end);
-
-    for (uint64_t i = start; i < align_ceil(end, page_size); i += page_size) {
-        uint64_t *pte = pgtable_entry_kernel(i);
-        uint64_t orig = *pte;
-        *pte = (orig | PTE_DBM) & ~PTE_RDONLY;
-        flush_tlb_kernel_page(i);
-        for (uint64_t j = i; j >= start && j < end && j < i + page_size; j += 8) {
-            *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
-        }
-        *pte = orig;
-        flush_tlb_kernel_page(i);
-    }
-    flush_icache_all();
-}"""
+          {
+              if (map_restored) return;
+              map_restored = 1;
+          
+              uint64_t start = kernel_va + start_preset.map_offset;
+              uint64_t end = start + start_preset.map_backup_len;
+              log_boot("Restore: %llx, %llx\n", start, end);
+          
+              for (uint64_t i = start; i < align_ceil(end, page_size); i += page_size) {
+                  uint64_t *pte = pgtable_entry_kernel(i);
+                  uint64_t orig = *pte;
+                  *pte = (orig | PTE_DBM) & ~PTE_RDONLY;
+                  flush_tlb_kernel_page(i);
+                  for (uint64_t j = i; j >= start && j < end && j < i + page_size; j += 8) {
+                      *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
+                  }
+                  *pte = orig;
+                  flush_tlb_kernel_page(i);
+              }
+              flush_icache_all();
+          }"""
           new = """void restore_map()
-{
-    if (map_restored) return;
-    map_restored = 1;
-
-    uint64_t start = kernel_va + start_preset.map_offset;
-    uint64_t end = start + start_preset.map_backup_len;
-    uint64_t pstart = align_floor(start, page_size);
-    uint64_t pend = align_ceil(end, page_size);
-    log_boot("Restore: %llx, %llx\\n", start, end);
-
-    for (uint64_t i = pstart; i < pend;) {
-        uint64_t *pte = pgtable_entry_kernel(i);
-        uint64_t orig = *pte;
-        uint64_t gstart = i;
-        uint64_t gend = i + page_size;
-        if (pte_valid_cont(orig)) {
-            gstart = align_floor(i, CONT_PTE_SIZE);
-            gend = gstart + CONT_PTE_SIZE;
-        }
-
-        uint64_t saved[16];
-        int n = 0;
-        for (uint64_t k = gstart; k < gend; k += page_size)
-            saved[n++] = *pgtable_entry_kernel(k);
-        for (uint64_t k = gstart; k < gend; k += page_size) {
-            uint64_t *q = pgtable_entry_kernel(k);
-            *q = (*q | PTE_DBM) & ~PTE_RDONLY;
-        }
-        flush_tlb_kernel_range(gstart, gend);
-
-        uint64_t lo = gstart > start ? gstart : start;
-        uint64_t hi = gend < end ? gend : end;
-        for (uint64_t j = lo; j < hi; j += 8)
-            *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
-
-        n = 0;
-        for (uint64_t k = gstart; k < gend; k += page_size)
-            *pgtable_entry_kernel(k) = saved[n++];
-        flush_tlb_kernel_range(gstart, gend);
-
-        i = gend;
-    }
-    flush_icache_all();
-}"""
+          {
+              if (map_restored) return;
+              map_restored = 1;
+          
+              uint64_t start = kernel_va + start_preset.map_offset;
+              uint64_t end = start + start_preset.map_backup_len;
+              uint64_t pstart = align_floor(start, page_size);
+              uint64_t pend = align_ceil(end, page_size);
+              log_boot("Restore: %llx, %llx\n", start, end);
+          
+              for (uint64_t i = pstart; i < pend;) {
+                  uint64_t *pte = pgtable_entry_kernel(i);
+                  uint64_t orig = *pte;
+                  uint64_t gstart = i;
+                  uint64_t gend = i + page_size;
+                  if (pte_valid_cont(orig)) {
+                      gstart = align_floor(i, CONT_PTE_SIZE);
+                      gend = gstart + CONT_PTE_SIZE;
+                  }
+          
+                  uint64_t saved[16];
+                  int n = 0;
+                  for (uint64_t k = gstart; k < gend; k += page_size)
+                      saved[n++] = *pgtable_entry_kernel(k);
+                  for (uint64_t k = gstart; k < gend; k += page_size) {
+                      uint64_t *q = pgtable_entry_kernel(k);
+                      *q = (*q | PTE_DBM) & ~PTE_RDONLY;
+                  }
+                  flush_tlb_kernel_range(gstart, gend);
+          
+                  uint64_t lo = gstart > start ? gstart : start;
+                  uint64_t hi = gend < end ? gend : end;
+                  for (uint64_t j = lo; j < hi; j += 8)
+                      *(uint64_t *)j = *(uint64_t *)(start_preset.map_backup + (j - start));
+          
+                  n = 0;
+                  for (uint64_t k = gstart; k < gend; k += page_size)
+                      *pgtable_entry_kernel(k) = saved[n++];
+                  flush_tlb_kernel_range(gstart, gend);
+          
+                  i = gend;
+              }
+              flush_icache_all();
+          }"""
           if old in s:
               s = s.replace(old, new, 1)
               p.write_text(s)
