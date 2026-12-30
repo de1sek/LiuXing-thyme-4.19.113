@@ -62,6 +62,8 @@ env:
   # is on; that object is only built with CONFIG_LING_ENV_HIDE (no Kconfig symbol).
   CONFIG_LING_ENV_HIDE: "y"
 
+
+
 jobs:
   build:
     name: clang-14 Image (${{ github.event.inputs.branch || github.ref_name }})
@@ -71,10 +73,16 @@ jobs:
     steps:
       - name: Free runner disk
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /opt/hostedtoolcache /usr/local/lib/node_modules
-          sudo apt-get clean
+          AVAIL_KB=$(df --output=avail / | tail -n 1)
+          if [ "$AVAIL_KB" -lt 20971520 ]; then
+            echo "free disk: ${AVAIL_KB} KiB < 20 GiB, cleaning..."
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+              /opt/hostedtoolcache /usr/local/lib/node_modules
+            sudo apt-get clean
+          else
+            echo "free disk: ${AVAIL_KB} KiB >= 20 GiB, skip cleanup"
+          fi
           df -h /
 
       - name: Checkout
@@ -248,6 +256,8 @@ jobs:
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
 
+        
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
@@ -293,6 +303,8 @@ jobs:
           ./scripts/config --file out/.config --enable EXFAT_FS
           ./scripts/config --file out/.config --enable ENERGY_MODEL
           ./scripts/config --file out/.config --enable NOMOUNT
+          ./scripts/config --file out/.config --enable DEBUG_FS
+          ./scripts/config --file out/.config --set-val LOG_BUF_SHIFT 23
 
           # NOTE: do NOT disable the debug options below any more (they are left
           # at the stock defconfig value). Vendor modules are built against the
