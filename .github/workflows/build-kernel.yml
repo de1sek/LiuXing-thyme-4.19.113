@@ -74,6 +74,9 @@ env:
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
   UV_OFFSET_MV: "0"
 
+  # KernelPatch (KP) 的 superkey（kptools -s）。需要它才能用 kpatch 的超级调用；可以自己改。
+  KP_SUPERKEY: "thymeKpm2026"
+
 jobs:
   build:
     name: clang-14 Image (${{ github.event.inputs.branch || github.ref_name }})
@@ -627,6 +630,38 @@ jobs:
 
           ls -lh dist
 
+      - name: Install Arm GNU Toolchain (aarch64-none-elf, bare-metal)
+        run: |
+          set -euo pipefail
+          # KernelPatch 的 kpimg 必须用 ARM 裸机工具链编译（clang / Linux-target gcc 不行）。
+          cd /tmp
+          curl -fL --retry 3 -o arm-gnu-toolchain.tar.xz \
+            "https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf.tar.xz"
+          tar -xf arm-gnu-toolchain.tar.xz
+          echo "ARM_ELF_BIN=/tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin" >> "$GITHUB_ENV"
+          /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin/aarch64-none-elf-gcc --version | head -n 1
+
+      - name: Inject KernelPatch kpimg into Image (KPM loader)
+        run: |
+          set -euo pipefail
+          # SukiSU 的 KPM 只是一座桥：kpm.c 找 __arm64_sys_truncate 发 supercall magic，
+          # 真正的 KPM 加载器在 KernelPatch 里。官方 KP 不认 SukiSU 的 magic，必须用
+          # SukiSU 定制 fork；且 release 的 kpimg(0.11-beta) 没有 KPM ABI v2，要用源码重编。
+          KP_SRC=/tmp/SukiSU_KernelPatch_patch
+          rm -rf "$KP_SRC"
+          curl -fL --retry 3 -o /tmp/kp.tar.gz \
+            "https://codeload.github.com/SukiSU-Nova/SukiSU_KernelPatch_patch/tar.gz/refs/heads/main"
+          mkdir -p "$KP_SRC"
+          tar -xzf /tmp/kp.tar.gz -C "$KP_SRC" --strip-components=1
+          make -C "$KP_SRC/kernel" TARGET_COMPILE="$ARM_ELF_BIN/aarch64-none-elf-" ANDROID=1 -j"$(nproc)"
+          make -C "$KP_SRC/tools" -j"$(nproc)"
+          ls -l "$KP_SRC/kernel/kpimg" "$KP_SRC/tools/kptools"
+
+          "$KP_SRC/tools/kptools" -p -i dist/Image -k "$KP_SRC/kernel/kpimg" \
+            -s "$KP_SUPERKEY" -o dist/Image-kp
+          "$KP_SRC/tools/kptools" -l -i dist/Image-kp | head -20
+          ls -lh dist/Image dist/Image-kp
+
       - name: Build AnyKernel3 flashable zip
         run: |
           set -euo pipefail
@@ -637,7 +672,12 @@ jobs:
           git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
           cd /tmp/AnyKernel3
           rm -rf .git modules patch ramdisk
-          cp "$GITHUB_WORKSPACE/dist/Image" Image
+          if [ -s "$GITHUB_WORKSPACE/dist/Image-kp" ]; then
+            cp "$GITHUB_WORKSPACE/dist/Image-kp" Image
+            echo "AnyKernel3 uses KernelPatch-injected dist/Image-kp"
+          else
+            cp "$GITHUB_WORKSPACE/dist/Image" Image
+          fi
 
           cat > anykernel.sh <<EOF
           ### AnyKernel3 Ramdisk Mod Script
