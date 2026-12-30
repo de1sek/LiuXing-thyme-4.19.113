@@ -526,6 +526,35 @@ jobs:
             fi
           fi
 
+          # 4.19 上 KPM 还有第二道门：drivers/kernelsu/kernel_compat.h 里
+          #   #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+          #   #define KSU_CAN_USE_KPM
+          # 4.19 不满足 → 即使 CONFIG_KPM=y，KPM 的调用点 / extension 注册也会被
+          # 整体编掉（“regardless of CONFIG_KPM”），管理器就显示不支持。
+          # 上游 builtin 分支已把阈值放宽到 4.4，这里照它改成 4.4 即可。
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/kernelsu/kernel_compat.h")
+          if p.exists():
+              s = p.read_text()
+              old = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#define KSU_CAN_USE_KPM\n#endif"
+              new = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM\n#endif"
+              if old in s:
+                  s = s.replace(old, new, 1)
+                  p.write_text(s)
+              print("KSU_CAN_USE_KPM gate relaxed to 4.4:",
+                    "KERNEL_VERSION(4, 4, 0)\n#define KSU_CAN_USE_KPM" in s)
+          # Makefile 里那句提示原本写死“4.19=disabled”，改掉免得误判
+          pm = pathlib.Path("drivers/kernelsu/Makefile")
+          if pm.exists():
+              ms = pm.read_text()
+              if "$(info -- KPM is disabled: requires Linux 5.10+)" in ms:
+                  ms = ms.replace("$(info -- KPM is disabled: requires Linux 5.10+)",
+                                  "$(info -- KPM is enabled)")
+                  pm.write_text(ms)
+                  print("KPM Makefile message patched")
+          PY
+
           make "${MAKE_ARGS[@]}" olddefconfig
 
           echo '----- relevant .config -----'
