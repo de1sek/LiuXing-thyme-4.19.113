@@ -381,7 +381,7 @@ jobs:
               if "qcom_uv2" not in s:
                   if "#include <linux/regulator/consumer.h>" not in s:
                       s = s.replace("#include <linux/cpufreq.h>\n",
-                                    "#include <linux/cpufreq.h>\n#include <linux/preempt.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\n", 1)
+                                    "#include <linux/cpufreq.h>\n#include <linux/preempt.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\nstatic unsigned int qcom_uv_last_v, qcom_uv2_pending;\nstatic int qcom_uv_ready;\n", 1)
                   s = s.replace("\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n",
                                 "\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n\tu32 uv_volt[LUT_MAX_ENTRIES];\n", 1)
                   s = s.replace("\t\tvc = data & GENMASK(21, 16);\n",
@@ -406,7 +406,7 @@ jobs:
                       "\t\t\tif (uv_v > " + str(ov * 1000) + ")\n"
                       "\t\t\t\tuv_v -= " + str(ov * 1000) + ";\n"
                       "\t\t\tqcom_uv2_pending = uv_v;\n"
-                      "\t\t\tif (uv_v > qcom_uv_last_v) {\n"
+                      "\t\t\tif (qcom_uv_ready && uv_v > qcom_uv_last_v) {\n"
                       "\t\t\t\tif (qcom_uv_reg == NULL)\n"
                       "\t\t\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
                       "\t\t\t\tpr_info(\"qcom_uv2: regget=%d\\n\", IS_ERR(qcom_uv_reg) ? (int)PTR_ERR(qcom_uv_reg) : 0);\n"
@@ -424,7 +424,7 @@ jobs:
                       s = s.replace(anch, ins, 1)
                   post_anchor = "\tarch_set_freq_scale(policy->related_cpus,\n"
                   post = (
-                      "\tif (qcom_uv2_pending && qcom_uv2_pending < qcom_uv_last_v) {\n"
+                      "\tif (qcom_uv_ready && qcom_uv2_pending && qcom_uv2_pending < qcom_uv_last_v) {\n"
                       "\t\tif (qcom_uv_reg == NULL)\n"
                       "\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
                       "\t\tif (IS_ERR(qcom_uv_reg))\n"
@@ -438,6 +438,13 @@ jobs:
                   ) + post_anchor
                   if post_anchor in s:
                       s = s.replace(post_anchor, post, 1)
+                  s += ("\nstatic int __init qcom_uv_ready_init(void)\n"
+                        "{\n"
+                        "\tqcom_uv_ready = 1;\n"
+                        "\tpr_info(\"qcom_uv2: ready\\n\");\n"
+                        "\treturn 0;\n"
+                        "}\n"
+                        "late_initcall(qcom_uv_ready_init);\n")
                   p.write_text(s)
               print("uv_offset patch:", ov, "mV; applied:", "qcom_uv2" in s)
           else:
