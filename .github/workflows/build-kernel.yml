@@ -68,11 +68,11 @@ env:
 
   # CPU 电压 regulator 试验：late_initcall 里 regulator_get("pm8150a_s7") + set_voltage。
   # 0 = 关闭。先试 980 (mV)。
-  UV_REG_MV: "0"
+  UV_REG_MV: "348"
 
   # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
-  UV_OFFSET_MV: "1"
+  UV_OFFSET_MV: "0"
 
 jobs:
   build:
@@ -83,10 +83,16 @@ jobs:
     steps:
       - name: Free runner disk
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /opt/hostedtoolcache /usr/local/lib/node_modules
-          sudo apt-get clean
+          AVAIL_KB=$(df --output=avail / | tail -n 1)
+          if [ "$AVAIL_KB" -lt 20971520 ]; then
+            echo "free disk: ${AVAIL_KB} KiB < 20 GiB, cleaning..."
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+              /opt/hostedtoolcache /usr/local/lib/node_modules
+            sudo apt-get clean
+          else
+            echo "free disk: ${AVAIL_KB} KiB >= 20 GiB, skip cleanup"
+          fi
           df -h /
 
       - name: Checkout
