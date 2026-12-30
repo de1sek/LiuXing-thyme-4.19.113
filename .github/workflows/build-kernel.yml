@@ -72,7 +72,7 @@ env:
 
   # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
   # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
-  UV_OFFSET_MV: "1"
+  UV_OFFSET_MV: "0"
 
 jobs:
   build:
@@ -511,13 +511,19 @@ jobs:
           # (Same risk for DYNAMIC_DEBUG / IPC_LOGGING / IOMMU_DEBUG ...)
           ./scripts/config --file out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
 
-          # Turn on KernelSU / SUSFS when the checked-out branch provides them.
+          # Turn on KernelSU / SUSFS / KPM when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
-            for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK; do
+            for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KPM; do
               if grep -qE "^[[:space:]]*config ${sym}$" drivers/kernelsu/Kconfig; then
                 ./scripts/config --file out/.config --enable "$sym"
               fi
             done
+            # KPM = SukiSU Kernel Patch Module（APatch 那套内核模块）。Kconfig 里
+            # depends on KSU && 64BIT，并 select KALLSYMS / KALLSYMS_ALL；非 GKI 还要
+            # 这两个，所以在开了 KPM 的分支里把 KALLSYMS* 也显式打开。
+            if grep -qE "^[[:space:]]*config KPM$" drivers/kernelsu/Kconfig; then
+              ./scripts/config --file out/.config --enable KALLSYMS --enable KALLSYMS_ALL
+            fi
           fi
 
           make "${MAKE_ARGS[@]}" olddefconfig
@@ -529,7 +535,11 @@ jobs:
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
           if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
+          if [ -f drivers/kernelsu/Kconfig ] && grep -qE "^[[:space:]]*config KPM$" drivers/kernelsu/Kconfig; then
+            if ! grep -q '^CONFIG_KPM=y' out/.config; then echo 'CONFIG_KPM missing after olddefconfig!'; exit 1; fi
+            grep -E '^(CONFIG_KPM|CONFIG_KALLSYMS|CONFIG_KALLSYMS_ALL)=' out/.config || true
+          fi
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_KPM|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT)' out/.config || true
           grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE)' out/.config || true
 
       - name: Build Image and modules
