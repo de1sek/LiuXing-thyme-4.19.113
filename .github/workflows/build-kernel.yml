@@ -361,6 +361,8 @@ jobs:
               print("uv_reg patch:", muv, "mV; applied:", "qcom_uv_reg_init" in s)
           else:
               print("uv_reg disabled (UV_REG_MV=0)")
+          PY
+
           # 按频点 regulator 降压（UV_OFFSET_MV>0）：qcom_cpufreq_hw_read_lut 存 uv_volt[]，
           # target_index 切档时 regulator_set_voltage(pm8150a_s7, uv_volt[i] - offset, ...)。
           # 同时把 policy->fast_switch_possible 置 false（fast_switch 是原子上下文，不能调 regulator_set_voltage）。
