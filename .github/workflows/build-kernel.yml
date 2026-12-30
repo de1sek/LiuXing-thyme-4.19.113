@@ -68,7 +68,11 @@ env:
 
   # CPU 电压 regulator 试验：late_initcall 里 regulator_get("pm8150a_s7") + set_voltage。
   # 0 = 关闭。先试 980 (mV)。
-  UV_REG_MV: "1000"
+  UV_REG_MV: "0"
+
+  # 按频点 regulator 降压：target_index 切档时 set_voltage(LUT 电压 - UV_OFFSET_MV)。
+  # 需要 vendor_boot dts 把 pm8150a_s7 的 regulator-max-microvolt 提到 >=1052000。
+  UV_OFFSET_MV: "20"
 
 jobs:
   build:
@@ -357,6 +361,53 @@ jobs:
               print("uv_reg patch:", muv, "mV; applied:", "qcom_uv_reg_init" in s)
           else:
               print("uv_reg disabled (UV_REG_MV=0)")
+          # 按频点 regulator 降压（UV_OFFSET_MV>0）：qcom_cpufreq_hw_read_lut 存 uv_volt[]，
+          # target_index 切档时 regulator_set_voltage(pm8150a_s7, uv_volt[i] - offset, ...)。
+          # 同时把 policy->fast_switch_possible 置 false（fast_switch 是原子上下文，不能调 regulator_set_voltage）。
+          python3 - <<'PY'
+          import os, pathlib
+          ov = int(os.environ.get("UV_OFFSET_MV", "0") or "0")
+          if ov > 0:
+              p = pathlib.Path("drivers/cpufreq/qcom-cpufreq-hw.c")
+              s = p.read_text()
+              if "qcom_uv2" not in s:
+                  if "#include <linux/regulator/consumer.h>" not in s:
+                      s = s.replace("#include <linux/cpufreq.h>\n",
+                                    "#include <linux/cpufreq.h>\n#include <linux/regulator/consumer.h>\n\nstatic struct regulator *qcom_uv_reg;\n", 1)
+                  s = s.replace("\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n",
+                                "\tvoid __iomem *reg_bases[REG_ARRAY_SIZE];\n\tu32 uv_volt[LUT_MAX_ENTRIES];\n", 1)
+                  s = s.replace("\t\tvc = data & GENMASK(21, 16);\n",
+                                "\t\tvc = data & GENMASK(21, 16);\n\t\tc->uv_volt[i] = volt;\n", 1)
+                  s = s.replace("\tpolicy->fast_switch_possible = true;\n",
+                                "\tpolicy->fast_switch_possible = false;\n", 1)
+                  anch = "\tstruct cpufreq_qcom *c = policy->driver_data;\n\tunsigned long flags;\n"
+                  ins = anch + (
+                      "\n"
+                      "\t{\n"
+                      "\t\tunsigned int uv_idx = index;\n"
+                      "\n"
+                      "\t\tif (c->skip_data.skip && index == c->skip_data.high_temp_index)\n"
+                      "\t\t\tuv_idx = c->skip_data.final_index;\n"
+                      "\t\tif (uv_idx < LUT_MAX_ENTRIES && c->uv_volt[uv_idx] > " + str(ov * 1000) + ") {\n"
+                      "\t\t\tunsigned int uv_v = c->uv_volt[uv_idx] - " + str(ov * 1000) + ";\n"
+                      "\t\t\tint uv_ret;\n"
+                      "\n"
+                      "\t\t\tif (qcom_uv_reg == NULL)\n"
+                      "\t\t\t\tqcom_uv_reg = regulator_get(NULL, \"pm8150a_s7\");\n"
+                      "\t\t\tif (IS_ERR(qcom_uv_reg))\n"
+                      "\t\t\t\tuv_ret = (int)PTR_ERR(qcom_uv_reg);\n"
+                      "\t\t\telse\n"
+                      "\t\t\t\tuv_ret = regulator_set_voltage(qcom_uv_reg, uv_v, uv_v);\n"
+                      "\t\t\tpr_info(\"qcom_uv2: index=%u volt=%u ret=%d\\n\", index, uv_v, uv_ret);\n"
+                      "\t\t}\n"
+                      "\t}\n"
+                  )
+                  if anch in s:
+                      s = s.replace(anch, ins, 1)
+                  p.write_text(s)
+              print("uv_offset patch:", ov, "mV; applied:", "qcom_uv2" in s)
+          else:
+              print("uv_offset disabled (UV_OFFSET_MV=0)")
           PY
 
           MAKE_ARGS=(
