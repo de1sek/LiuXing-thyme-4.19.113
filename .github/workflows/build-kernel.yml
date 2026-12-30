@@ -68,7 +68,7 @@ env:
 
   # CPU 电压 regulator 试验：late_initcall 里 regulator_get("pm8150a_s7") + set_voltage。
   # 0 = 关闭。先试 980 (mV)。
-  UV_REG_MV: "1050"
+  UV_REG_MV: "1000"
 
 jobs:
   build:
@@ -405,6 +405,7 @@ jobs:
           ./scripts/config --file out/.config --enable ENERGY_MODEL
           ./scripts/config --file out/.config --enable NOMOUNT
           ./scripts/config --file out/.config --enable DEBUG_FS
+          ./scripts/config --file out/.config --set-val LOG_BUF_SHIFT 23
 
           # NOTE: do NOT disable the debug options below any more (they are left
           # at the stock defconfig value). Vendor modules are built against the
