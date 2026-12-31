@@ -276,7 +276,6 @@ jobs:
             --disable DEBUG_INFO_SPLIT \
             --disable LOCALVERSION_AUTO
           # Match the stock module vermagic again (the fork's defconfig disabled it).
-          ./scripts/config --file out/.config --enable MODVERSIONS
           ./scripts/config --file out/.config --enable MODULE_FORCE_LOAD
           ./scripts/config --file out/.config --enable EXFAT_FS
           ./scripts/config --file out/.config --enable ENERGY_MODEL
