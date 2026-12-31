@@ -300,7 +300,7 @@ jobs:
           ./scripts/config --file /tmp/cfg-out/.config --disable MODVERSIONS
           ./scripts/config --file /tmp/cfg-out/.config --enable MODULE_FORCE_LOAD
           ./scripts/config --file /tmp/cfg-out/.config --enable EXFAT_FS
-          ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
+          ./scripts/config --file /tmp/cfg-out/.config --disable ENERGY_MODEL
           ./scripts/config --file /tmp/cfg-out/.config --enable NOMOUNT
           ./scripts/config --file /tmp/cfg-out/.config --enable DEBUG_FS
           ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
@@ -329,12 +329,15 @@ jobs:
             done
           fi
           make "${CFG_ARGS[@]}" olddefconfig
-          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
-            echo 'CONFIG_ENERGY_MODEL missing after olddefconfig, re-enabling'
-            ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
+          if grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
+            echo 'CONFIG_ENERGY_MODEL re-enabled by olddefconfig, disabling again'
+            ./scripts/config --file /tmp/cfg-out/.config --disable ENERGY_MODEL
             make "${CFG_ARGS[@]}" olddefconfig
           fi
-          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
+          if grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
+            echo 'ERROR: CONFIG_ENERGY_MODEL is still =y (likely selected by another Kconfig option)'
+            exit 1
+          fi
           if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' /tmp/cfg-out/.config; then
             echo 'CONFIG_ARM64_LSE_ATOMICS missing after olddefconfig, re-enabling'
             ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
@@ -350,7 +353,7 @@ jobs:
           fi
           rm -rf /tmp/cfg-out
           echo '----- relevant .config -----'
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC|CONFIG_MODVERSIONS|# CONFIG_MODVERSIONS )' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|# CONFIG_ENERGY_MODEL |CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC|CONFIG_MODVERSIONS|# CONFIG_MODVERSIONS )' out/.config || true
           grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE|CONFIG_LOG_BUF_SHIFT|CONFIG_ARM64_LSE_ATOMICS)' out/.config || true
           grep -E '^(CONFIG_LTO|CONFIG_TCP_CONG_BBR|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG)' out/.config || true
       - name: Build Image and modules
