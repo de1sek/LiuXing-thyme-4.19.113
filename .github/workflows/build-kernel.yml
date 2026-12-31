@@ -36,10 +36,11 @@ env:
 
   # ccache: identical preprocessed source -> reuse object from the previous run.
   CCACHE_DIR: /home/runner/.ccache
-  CCACHE_MAXSIZE: 2G
+  CCACHE_MAXSIZE: 4G
   CCACHE_COMPILERCHECK: content
   CCACHE_NOHASHDIR: "true"
-  CCACHE_SLOPPINESS: time_macros
+  CCACHE_BASEDIR: /home/runner/work/LiuXing-thyme-4.19.113/LiuXing-thyme-4.19.113
+  CCACHE_SLOPPINESS: time_macros,file_macro,include_file_mtime,include_file_ctime
 
   CC: ccache clang-14
   CLANG_TRIPLE: aarch64-linux-gnu-
@@ -67,13 +68,12 @@ jobs:
             echo "free disk: ${AVAIL_KB} KiB < 20 GiB, cleaning..."
             sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
               /usr/local/share/powershell /usr/local/lib/node_modules \
-              /usr/share/swift /usr/local/.ghcup /opt/hostedtoolcache
+              /usr/local/share/swift /usr/local/.ghcup /opt/hostedtoolcache
             sudo apt-get clean
           else
             echo "free disk: ${AVAIL_KB} KiB >= 20 GiB, skip cleanup"
           fi
           df -h /
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -91,7 +91,6 @@ jobs:
           echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
           echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
-
       - name: Restore ccache
         uses: actions/cache@v4
         with:
@@ -99,7 +98,6 @@ jobs:
           key: ccache-bbr-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
             ccache-bbr-${{ steps.meta.outputs.branch }}-
-
       - name: Restore previous out/ (incremental build)
         uses: actions/cache@v4
         with:
@@ -107,7 +105,6 @@ jobs:
           key: out-bbr-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
             out-bbr-${{ steps.meta.outputs.branch }}-
-
       - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
         run: |
           set -euo pipefail
@@ -122,7 +119,6 @@ jobs:
           grep -q 'fs/exfat/Kconfig' fs/Kconfig || printf '\nsource "fs/exfat/Kconfig"\n' >> fs/Kconfig
           grep -q 'CONFIG_EXFAT_FS' fs/Makefile || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> fs/Makefile
           ls fs/exfat | head -n 5
-
       - name: Add NoMount (maxsteeel/nomount)
         run: |
           set -euo pipefail
@@ -131,7 +127,6 @@ jobs:
           bash NoMount/kernel/setup.sh 76dd549067e6b17eab588fd16cb88984cbe1f517
           grep -n nomount fs/Makefile | tail -n 3
           grep -n nomount fs/Kconfig | tail -n 3
-
       - name: Install build dependencies
         run: |
           set -euo pipefail
@@ -146,14 +141,12 @@ jobs:
           ccache --version | head -n 1
           aarch64-linux-gnu-gcc --version | head -n 1
           arm-linux-gnueabi-gcc --version | head -n 1
-
       - name: Resolve GCC toolchain directory
         run: |
           # NOTE: keep the trailing slash: clang joins --prefix + <triple>-as directly.
           GCC_TOOLCHAIN_DIR="$(dirname "$(command -v aarch64-linux-gnu-gcc)")/"
           echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR" >> "$GITHUB_ENV"
           echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR"; ls -l "${GCC_TOOLCHAIN_DIR}aarch64-linux-gnu-as"
-
       - name: Configure thyme_user_defconfig
         run: |
           set -euo pipefail
@@ -240,8 +233,7 @@ jobs:
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
 
-          MAKE_ARGS=(
-            O=out
+          BASE_MAKE_ARGS=(
             ARCH=arm64
             CC="$CC"
             CLANG_TRIPLE="$CLANG_TRIPLE"
@@ -253,39 +245,46 @@ jobs:
             HOSTCFLAGS="$HOSTCFLAGS"
             KCFLAGS="$KCFLAGS"
           )
+          MAKE_ARGS=(O=out "${BASE_MAKE_ARGS[@]}")
+          CFG_ARGS=(O=/tmp/cfg-out "${BASE_MAKE_ARGS[@]}")
+
           # out/ 可能是 actions/cache 恢复的上一次构建（增量编译）；没有就从零开始。
           if [ -f out/.srcmanifest ]; then
             echo "incremental: reusing cached out/"
             # 1) 先把全部源码 mtime 归零，否则 checkout 的“现在”会让 make 全量重编。
-            find . \( -path ./out -o -path ./.git \) -prune -o -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
+            find . \( -path ./out -o -path ./.git -o -path ./NoMount \) -prune -o -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
             # 2) 和上次构建时的源码清单对比，真正变过的文件 touch 回“现在”，交给 make 重编。
-            find . \( -path ./out -o -path ./.git \) -prune -o -type f -print0 | xargs -0 sha256sum > /tmp/src.sha256
+            find . \( -path ./out -o -path ./.git -o -path ./NoMount \) -prune -o -type f -print0 | xargs -0 sha256sum > /tmp/src.sha256
             awk 'NR==FNR{a[$2]=$1;next} (!($2 in a))||a[$2]!=$1{print $2}' out/.srcmanifest /tmp/src.sha256 | while read -r f; do [ -f "$f" ] && touch "$f"; done
             cp /tmp/src.sha256 out/.srcmanifest
           else
             echo "clean build"
             mkdir -p out
-            find . \( -path ./out -o -path ./.git \) -prune -o -type f -print0 | xargs -0 sha256sum > out/.srcmanifest
+            find . \( -path ./out -o -path ./.git -o -path ./NoMount \) -prune -o -type f -print0 | xargs -0 sha256sum > out/.srcmanifest
           fi
-          # kbuild 的 fixdep 会按 include/config/*.h 的 mtime 只重编受配置影响的 .o。
-          make "${MAKE_ARGS[@]}" vendor/thyme_user_defconfig
+
+          # 在临时目录生成目标 .config，避免无条件覆盖 out/.config 导致 autoconf.h 更新、全量重编。
+          rm -rf /tmp/cfg-out
+          mkdir -p /tmp/cfg-out
+          make "${CFG_ARGS[@]}" vendor/thyme_user_defconfig
           # Keep the build reasonable in size/time and pin the version string.
-          ./scripts/config --file out/.config \
+          ./scripts/config --file /tmp/cfg-out/.config \
             --disable DEBUG_INFO \
             --disable DEBUG_INFO_REDUCED \
             --disable DEBUG_INFO_SPLIT \
             --disable LOCALVERSION_AUTO
           # Match the stock module vermagic again (the fork's defconfig disabled it).
-          ./scripts/config --file out/.config --enable MODULE_FORCE_LOAD
-          ./scripts/config --file out/.config --enable EXFAT_FS
-          ./scripts/config --file out/.config --enable ENERGY_MODEL
-          ./scripts/config --file out/.config --enable NOMOUNT
-          ./scripts/config --file out/.config --enable DEBUG_FS
-          ./scripts/config --file out/.config --enable ARM64_LSE_ATOMICS
+          ./scripts/config --file /tmp/cfg-out/.config --enable MODVERSIONS
+          ./scripts/config --file /tmp/cfg-out/.config --enable MODULE_FORCE_LOAD
+          ./scripts/config --file /tmp/cfg-out/.config --enable EXFAT_FS
+          ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
+          ./scripts/config --file /tmp/cfg-out/.config --enable NOMOUNT
+          ./scripts/config --file /tmp/cfg-out/.config --enable DEBUG_FS
+          ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
           # Reduce kernel ring buffer from 8 MiB (2^23) to 1 MiB (2^20).
-          ./scripts/config --file out/.config --set-val LOG_BUF_SHIFT 20
+          ./scripts/config --file /tmp/cfg-out/.config --set-val LOG_BUF_SHIFT 20
           # Enable TCP BBR congestion control (with fq qdisc).
-          ./scripts/config --file out/.config \
+          ./scripts/config --file /tmp/cfg-out/.config \
             --enable TCP_CONG_ADVANCED \
             --enable TCP_CONG_BBR \
             --enable NET_SCH_FQ \
@@ -297,33 +296,42 @@ jobs:
           # __list_add_valid / __list_del_entry_valid symbols and then the vendor
           # rmnet_shs / rmnet_perf fail to load with "Unknown symbol (err -2)".
           # (Same risk for DYNAMIC_DEBUG / IPC_LOGGING / IOMMU_DEBUG ...)
-          ./scripts/config --file out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
+          ./scripts/config --file /tmp/cfg-out/.config --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
           # Turn on KernelSU / SUSFS when the checked-out branch provides them.
           if [ -f drivers/kernelsu/Kconfig ]; then
             for sym in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK; do
               if grep -qE "^[[:space:]]*config ${sym}$" drivers/kernelsu/Kconfig; then
-                ./scripts/config --file out/.config --enable "$sym"
+                ./scripts/config --file /tmp/cfg-out/.config --enable "$sym"
               fi
             done
           fi
-          make "${MAKE_ARGS[@]}" olddefconfig
-          echo '----- relevant .config -----'
-          if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then
+          make "${CFG_ARGS[@]}" olddefconfig
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
             echo 'CONFIG_ENERGY_MODEL missing after olddefconfig, re-enabling'
-            ./scripts/config --file out/.config --enable ENERGY_MODEL
-            make "${MAKE_ARGS[@]}" olddefconfig
+            ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
+            make "${CFG_ARGS[@]}" olddefconfig
           fi
-          if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
-          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' out/.config; then
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
+          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' /tmp/cfg-out/.config; then
             echo 'CONFIG_ARM64_LSE_ATOMICS missing after olddefconfig, re-enabling'
-            ./scripts/config --file out/.config --enable ARM64_LSE_ATOMICS
+            ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
+            make "${CFG_ARGS[@]}" olddefconfig
+          fi
+          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' /tmp/cfg-out/.config; then echo 'CONFIG_ARM64_LSE_ATOMICS still missing'; exit 1; fi
+
+          if [ -f out/.config ] && cmp -s /tmp/cfg-out/.config out/.config; then
+            echo "config unchanged: keeping cached out/.config and autoconf.h timestamps"
+          else
+            echo "config changed (or clean build): updating out/.config"
+            cp -f /tmp/cfg-out/.config out/.config
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
-          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' out/.config; then echo 'CONFIG_ARM64_LSE_ATOMICS still missing'; exit 1; fi
+          rm -rf /tmp/cfg-out
+
+          echo '----- relevant .config -----'
           grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC)' out/.config || true
           grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE|CONFIG_LOG_BUF_SHIFT|CONFIG_ARM64_LSE_ATOMICS)' out/.config || true
           grep -E '^(CONFIG_LTO|CONFIG_TCP_CONG_BBR|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG)' out/.config || true
-
       - name: Build Image and modules
         run: |
           set -euo pipefail
@@ -340,12 +348,12 @@ jobs:
             HOSTCFLAGS="$HOSTCFLAGS"
             KCFLAGS="$KCFLAGS"
           )
+          ccache -z || true
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
-          ccache -s || true
+          ccache -sv || true
           test -s out/arch/arm64/boot/Image
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
           strings out/vmlinux | grep -m1 -i nomount || true
-
       - name: Package artifacts
         run: |
           set -euo pipefail
@@ -375,7 +383,6 @@ jobs:
           tar -C dist/modules -cJf "dist/modules-${BRANCH}-${SHA}.tar.xz" lib
           rm -rf dist/modules
           ls -lh dist
-
       - name: Build AnyKernel3 flashable zip
         run: |
           set -euo pipefail
@@ -419,7 +426,6 @@ jobs:
           OUT="$GITHUB_WORKSPACE/dist/AnyKernel3-thyme-${BRANCH}-${SHA}.zip"
           zip -r9 "$OUT" . -x '*.zip' -x '.git/*' > /dev/null
           ls -lh "$OUT"
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
