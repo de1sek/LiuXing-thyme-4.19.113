@@ -282,6 +282,9 @@ jobs:
           ./scripts/config --file out/.config --enable ENERGY_MODEL
           ./scripts/config --file out/.config --enable NOMOUNT
           ./scripts/config --file out/.config --enable DEBUG_FS
+          ./scripts/config --file out/.config --enable ARM64_LSE_ATOMICS
+          # ZRAM is disabled, so zsmalloc is unused.
+          ./scripts/config --file out/.config --disable ZSMALLOC
           # Reduce kernel ring buffer from 8 MiB (2^23) to 1 MiB (2^20).
           ./scripts/config --file out/.config --set-val LOG_BUF_SHIFT 20
           # Enable TCP BBR congestion control (with fq qdisc).
@@ -314,8 +317,14 @@ jobs:
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
           if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT|CONFIG_DEBUG_FS)' out/.config || true
-          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE|CONFIG_LOG_BUF_SHIFT)' out/.config || true
+          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' out/.config; then
+            echo 'CONFIG_ARM64_LSE_ATOMICS missing after olddefconfig, re-enabling'
+            ./scripts/config --file out/.config --enable ARM64_LSE_ATOMICS
+            make "${MAKE_ARGS[@]}" olddefconfig
+          fi
+          if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' out/.config; then echo 'CONFIG_ARM64_LSE_ATOMICS still missing'; exit 1; fi
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC)' out/.config || true
+          grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE|CONFIG_LOG_BUF_SHIFT|CONFIG_ARM64_LSE_ATOMICS)' out/.config || true
           grep -E '^(CONFIG_LTO|CONFIG_TCP_CONG_BBR|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG)' out/.config || true
 
       - name: Build Image and modules
