@@ -11,13 +11,13 @@
 #include "ling_runtime50_policy.h"
 #ifdef CONFIG_LING_ENV_HIDE
 #include "ling_env_hide.h"
-#elif defined(CONFIG_KSU)
+#elif 0
 #include "../../drivers/kernelsu/selinux/sepolicy.h"
 extern struct selinux_policy *backup_sepolicy;
 #endif
 
 #define RT "ling_runtime"
-#if defined(CONFIG_KSU) && !defined(CONFIG_LING_ENV_HIDE)
+#if 0
 static DEFINE_MUTEX(runtime_snapshot_lock);
 #endif
 
@@ -32,7 +32,7 @@ static int rt_snapshot(const void *data, size_t len)
 #ifdef CONFIG_LING_ENV_HIDE
     ling_env_capture_policy(data, len);
     return 0;
-#elif defined(CONFIG_KSU)
+#elif 0
     struct selinux_policy *saved;
     struct policy_file fp = { (char *)data, len };
     struct type_datum *kernel;
