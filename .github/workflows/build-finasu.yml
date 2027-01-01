@@ -87,6 +87,17 @@ jobs:
           echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
 
+      - name: Scan leftover old KSU references
+        run: |
+          echo "=== drivers/kernelsu ==="
+          grep -rn --exclude-dir=.git --exclude-dir=FinaSU --exclude-dir=.github "drivers/kernelsu" . || true
+          echo "=== ksu_selinux_hide ==="
+          grep -rn --exclude-dir=.git --exclude-dir=FinaSU --exclude-dir=.github "ksu_selinux_hide" . || true
+          echo "=== backup_sepolicy ==="
+          grep -rn --exclude-dir=.git --exclude-dir=FinaSU --exclude-dir=.github "backup_sepolicy" . || true
+          echo "=== ksu_handle_ ==="
+          grep -rn --exclude-dir=.git --exclude-dir=FinaSU --exclude-dir=.github "ksu_handle_" . || true
+
       - name: Check branch is clean of existing KSU
         run: |
           set -euo pipefail
