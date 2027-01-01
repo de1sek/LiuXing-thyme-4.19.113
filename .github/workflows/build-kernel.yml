@@ -127,14 +127,14 @@ jobs:
           bash NoMount/kernel/setup.sh 76dd549067e6b17eab588fd16cb88984cbe1f517
           grep -n nomount fs/Makefile | tail -n 3
           grep -n nomount fs/Kconfig | tail -n 3
-      - name: Fetch BBRv3 tcp_bbr.c (zesakain/4.19-android-bbr3)
+      - name: Fetch BBRv3 files (zesakain/4.19-android-bbr3)
         run: |
           set -euo pipefail
-          curl -fsSL \
-            https://raw.githubusercontent.com/zesakain/4.19-android-bbr3/lineage-23.2/net/ipv4/tcp_bbr.c \
-            -o net/ipv4/tcp_bbr.c
-          wc -l net/ipv4/tcp_bbr.c
-          grep -n 'bbr_version\|BBR_VERSION\|bbr_bw_to_pacing_rate' net/ipv4/tcp_bbr.c | head -n 5 || true
+          BASE="https://raw.githubusercontent.com/zesakain/4.19-android-bbr3/lineage-23.2"
+          for f in net/ipv4/tcp_bbr.c net/ipv4/tcp_dctcp.h; do
+            curl -fsSL "$BASE/$f" -o "$f"
+          done
+          ls -lh net/ipv4/tcp_bbr.c net/ipv4/tcp_dctcp.h
       - name: Install build dependencies
         run: |
           set -euo pipefail
