@@ -258,16 +258,60 @@ jobs:
           print("cpu_limits stub:", "static inline void cpu_limits_set_level" in s)
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
-          # Expose /sys/kernel/idle_poll to toggle forced idle polling (bypass wfi)
-          # at runtime from userspace: 1 = disable wfi (poll), 0 = normal wfi.
+          # Expose /sys/kernel/idle_poll (global 0/1) and /sys/kernel/idle_poll_mask
+          # (per-CPU hex bitmask, e.g. 80 = cpu7 only) to bypass wfi at runtime.
           python3 - <<'PY'
           import pathlib
           p = pathlib.Path("kernel/sched/idle.c")
           s = p.read_text()
           marker = "idle_poll_sysfs_init"
           if marker not in s:
+              decl_old = "static int __read_mostly cpu_idle_force_poll;\n"
+              decl_new = (
+                  "static int __read_mostly cpu_idle_force_poll;\n"
+                  "static unsigned long idle_poll_mask;\n\n"
+                  "static inline bool cpu_idle_poll_masked(int cpu)\n"
+                  "{\n"
+                  "\treturn (unsigned int)cpu < BITS_PER_LONG &&\n"
+                  "\t       (READ_ONCE(idle_poll_mask) & (1UL << cpu));\n"
+                  "}\n"
+              )
+              if decl_old not in s:
+                  raise SystemExit("ERROR: cpu_idle_force_poll not found")
+              s = s.replace(decl_old, decl_new, 1)
+
+              poll_old = (
+                  "\twhile (!tif_need_resched() &&\n"
+                  "\t\t(cpu_idle_force_poll || tick_check_broadcast_expired() ||\n"
+                  "\t\tis_reserved(smp_processor_id())))\n"
+              )
+              poll_new = (
+                  "\twhile (!tif_need_resched() &&\n"
+                  "\t\t(cpu_idle_force_poll ||\n"
+                  "\t\t cpu_idle_poll_masked(smp_processor_id()) ||\n"
+                  "\t\t tick_check_broadcast_expired() ||\n"
+                  "\t\t is_reserved(smp_processor_id())))\n"
+              )
+              if poll_old not in s:
+                  raise SystemExit("ERROR: cpu_idle_poll loop not found")
+              s = s.replace(poll_old, poll_new, 1)
+
+              do_old = (
+                  "\t\tif (cpu_idle_force_poll || tick_check_broadcast_expired() ||\n"
+                  "\t\t\t\tis_reserved(smp_processor_id())) {\n"
+              )
+              do_new = (
+                  "\t\tif (cpu_idle_force_poll ||\n"
+                  "\t\t\t\tcpu_idle_poll_masked(cpu) ||\n"
+                  "\t\t\t\ttick_check_broadcast_expired() ||\n"
+                  "\t\t\t\tis_reserved(smp_processor_id())) {\n"
+              )
+              if do_old not in s:
+                  raise SystemExit("ERROR: do_idle poll branch not found")
+              s = s.replace(do_old, do_new, 1)
+
               snippet = """
-          /* Userspace runtime toggle for forced idle polling (bypass wfi) */
+          /* Userspace runtime toggles for forced idle polling (bypass wfi) */
           #include <linux/kobject.h>
           #include <linux/sysfs.h>
           #include <linux/mutex.h>
@@ -302,19 +346,53 @@ jobs:
           \treturn count;
           }
 
+          static ssize_t idle_poll_mask_show(struct kobject *kobj,
+          \t\t\t\t   struct kobj_attribute *attr, char *buf)
+          {
+          \treturn scnprintf(buf, PAGE_SIZE, "0x%lx\\n", READ_ONCE(idle_poll_mask));
+          }
+
+          static ssize_t idle_poll_mask_store(struct kobject *kobj,
+          \t\t\t\t    struct kobj_attribute *attr,
+          \t\t\t\t    const char *buf, size_t count)
+          {
+          \tunsigned long val;
+          \tint ret;
+
+          \tret = kstrtoul(buf, 16, &val);
+          \tif (ret)
+          \t\treturn ret;
+
+          \tval &= (1UL << nr_cpu_ids) - 1;
+          \tWRITE_ONCE(idle_poll_mask, val);
+          \treturn count;
+          }
+
           static struct kobj_attribute idle_poll_attr =
           \t__ATTR(idle_poll, 0644, idle_poll_show, idle_poll_store);
+          static struct kobj_attribute idle_poll_mask_attr =
+          \t__ATTR(idle_poll_mask, 0644, idle_poll_mask_show, idle_poll_mask_store);
+
+          static struct attribute *idle_poll_attrs[] = {
+          \t&idle_poll_attr.attr,
+          \t&idle_poll_mask_attr.attr,
+          \tNULL,
+          };
+
+          static const struct attribute_group idle_poll_attr_group = {
+          \t.attrs = idle_poll_attrs,
+          };
 
           static int __init idle_poll_sysfs_init(void)
           {
-          \treturn sysfs_create_file(kernel_kobj, &idle_poll_attr.attr);
+          \treturn sysfs_create_group(kernel_kobj, &idle_poll_attr_group);
           }
           late_initcall(idle_poll_sysfs_init);
           """
               p.write_text(s + "\n" + snippet)
-          print("idle_poll sysfs patch applied:", marker in p.read_text())
+          print("idle_poll + mask sysfs patch applied:", marker in p.read_text())
           PY
-          grep -n 'idle_poll_sysfs_init' kernel/sched/idle.c | head -n 3
+          grep -n 'idle_poll_mask\|idle_poll_sysfs_init' kernel/sched/idle.c | head -n 8
           BASE_MAKE_ARGS=(
             ARCH=arm64
             CC="$CC"
