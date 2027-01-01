@@ -359,13 +359,12 @@ jobs:
             --enable ENERGY_MODEL \
             --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
 
-          # FinaSU Built-In + Tracepoint (4.19 兼容要求)
+          # FinaSU Built-In + Tracepoint (Linux 4.19 无 CONFIG_HEADERS_INSTALL，改用 make headers_install)
           ./scripts/config --file out/.config \
             --enable KSU \
             --enable KPROBES \
             --enable KALLSYMS_ALL \
             --enable EXT4_FS \
-            --enable HEADERS_INSTALL \
             --enable TMPFS \
             --enable TRACEPOINTS \
             --enable FTRACE \
@@ -388,7 +387,6 @@ jobs:
             CONFIG_KPROBES
             CONFIG_KALLSYMS_ALL
             CONFIG_EXT4_FS
-            CONFIG_HEADERS_INSTALL
             CONFIG_TMPFS
             CONFIG_KSU_HOOK_TRACEPOINT
             CONFIG_HAVE_SYSCALL_TRACEPOINTS
@@ -406,7 +404,7 @@ jobs:
             echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE must not be enabled with Tracepoint backend!"
             exit 1
           fi
-          grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_HEADERS_INSTALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
 
       - name: Build Image and modules
         env:
@@ -441,17 +439,16 @@ jobs:
             "${EXTRA_KSU_ARGS[@]}"
           )
 
+          # Linux 4.19: 显式安装目标 UAPI 头到 out/usr/include，供 FinaSU preinit runner 使用
+          make "${MAKE_ARGS[@]}" headers_install
+          test -d out/usr/include
+
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
           ccache -s || true
           test -s out/arch/arm64/boot/Image
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
 
           echo '----- FinaSU build log check -----'
-          if [ -d out/usr/include ]; then
-            echo "UAPI headers found at out/usr/include"
-          else
-            echo "WARN: out/usr/include not found"
-          fi
           grep -iE 'expected|signature|preinit|ksu.*version|tracepoint' build.log | tail -n 30 || true
 
       - name: Package artifacts
