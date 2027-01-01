@@ -258,6 +258,63 @@ jobs:
           print("cpu_limits stub:", "static inline void cpu_limits_set_level" in s)
           PY
           grep -n 'cpu_limits_set_level' include/linux/cpu_cooling.h | head -n 5
+          # Expose /sys/kernel/idle_poll to toggle forced idle polling (bypass wfi)
+          # at runtime from userspace: 1 = disable wfi (poll), 0 = normal wfi.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("kernel/sched/idle.c")
+          s = p.read_text()
+          marker = "idle_poll_sysfs_init"
+          if marker not in s:
+              snippet = """
+          /* Userspace runtime toggle for forced idle polling (bypass wfi) */
+          #include <linux/kobject.h>
+          #include <linux/sysfs.h>
+          #include <linux/mutex.h>
+
+          static bool idle_poll_user_enabled;
+          static DEFINE_MUTEX(idle_poll_user_lock);
+
+          static ssize_t idle_poll_show(struct kobject *kobj,
+          \t\t\t      struct kobj_attribute *attr, char *buf)
+          {
+          \treturn scnprintf(buf, PAGE_SIZE, "%d\\n", idle_poll_user_enabled ? 1 : 0);
+          }
+
+          static ssize_t idle_poll_store(struct kobject *kobj,
+          \t\t\t       struct kobj_attribute *attr,
+          \t\t\t       const char *buf, size_t count)
+          {
+          \tbool enable;
+          \tint ret;
+
+          \tret = kstrtobool(buf, &enable);
+          \tif (ret)
+          \t\treturn ret;
+
+          \tmutex_lock(&idle_poll_user_lock);
+          \tif (enable != idle_poll_user_enabled) {
+          \t\tidle_poll_user_enabled = enable;
+          \t\tcpu_idle_poll_ctrl(enable);
+          \t}
+          \tmutex_unlock(&idle_poll_user_lock);
+
+          \treturn count;
+          }
+
+          static struct kobj_attribute idle_poll_attr =
+          \t__ATTR(idle_poll, 0644, idle_poll_show, idle_poll_store);
+
+          static int __init idle_poll_sysfs_init(void)
+          {
+          \treturn sysfs_create_file(kernel_kobj, &idle_poll_attr.attr);
+          }
+          late_initcall(idle_poll_sysfs_init);
+          """
+              p.write_text(s + "\n" + snippet)
+          print("idle_poll sysfs patch applied:", marker in p.read_text())
+          PY
+          grep -n 'idle_poll_sysfs_init' kernel/sched/idle.c | head -n 3
           BASE_MAKE_ARGS=(
             ARCH=arm64
             CC="$CC"
@@ -300,7 +357,7 @@ jobs:
           ./scripts/config --file /tmp/cfg-out/.config --disable MODVERSIONS
           ./scripts/config --file /tmp/cfg-out/.config --enable MODULE_FORCE_LOAD
           ./scripts/config --file /tmp/cfg-out/.config --enable EXFAT_FS
-          ./scripts/config --file /tmp/cfg-out/.config --disable ENERGY_MODEL
+          ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
           ./scripts/config --file /tmp/cfg-out/.config --enable NOMOUNT
           ./scripts/config --file /tmp/cfg-out/.config --enable DEBUG_FS
           ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
@@ -329,15 +386,12 @@ jobs:
             done
           fi
           make "${CFG_ARGS[@]}" olddefconfig
-          if grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
-            echo 'CONFIG_ENERGY_MODEL re-enabled by olddefconfig, disabling again'
-            ./scripts/config --file /tmp/cfg-out/.config --disable ENERGY_MODEL
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
+            echo 'CONFIG_ENERGY_MODEL missing after olddefconfig, re-enabling'
+            ./scripts/config --file /tmp/cfg-out/.config --enable ENERGY_MODEL
             make "${CFG_ARGS[@]}" olddefconfig
           fi
-          if grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then
-            echo 'ERROR: CONFIG_ENERGY_MODEL is still =y (likely selected by another Kconfig option)'
-            exit 1
-          fi
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' /tmp/cfg-out/.config; then echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; fi
           if ! grep -q '^CONFIG_ARM64_LSE_ATOMICS=y' /tmp/cfg-out/.config; then
             echo 'CONFIG_ARM64_LSE_ATOMICS missing after olddefconfig, re-enabling'
             ./scripts/config --file /tmp/cfg-out/.config --enable ARM64_LSE_ATOMICS
@@ -353,7 +407,7 @@ jobs:
           fi
           rm -rf /tmp/cfg-out
           echo '----- relevant .config -----'
-          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|# CONFIG_ENERGY_MODEL |CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC|CONFIG_MODVERSIONS|# CONFIG_MODVERSIONS )' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_KSU_SUSFS|CONFIG_LOCALVERSION|CONFIG_DEBUG_INFO|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_NOMOUNT|CONFIG_DEBUG_FS|CONFIG_ZSMALLOC|CONFIG_MODVERSIONS|# CONFIG_MODVERSIONS )' out/.config || true
           grep -E '^(CONFIG_HZ|CONFIG_DEBUG_LIST|CONFIG_SCHEDSTATS|CONFIG_PROFILING|CONFIG_DYNAMIC_DEBUG|CONFIG_CPU_THERMAL|CONFIG_THERMAL_GOV_USER_SPACE|CONFIG_LOG_BUF_SHIFT|CONFIG_ARM64_LSE_ATOMICS)' out/.config || true
           grep -E '^(CONFIG_LTO|CONFIG_TCP_CONG_BBR|CONFIG_NET_SCH_FQ|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG)' out/.config || true
       - name: Build Image and modules
