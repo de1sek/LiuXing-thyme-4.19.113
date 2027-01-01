@@ -393,6 +393,22 @@ jobs:
           print("idle_poll + mask sysfs patch applied:", marker in p.read_text())
           PY
           grep -n 'idle_poll_mask\|idle_poll_sysfs_init' kernel/sched/idle.c | head -n 8
+          # Raise default max_sectors for USB 2.0 High-Speed mass storage from
+          # 240 (120 KB) to 2048 (1 MB) in slave_configure(), matching USB 3.0.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/usb/storage/scsiglue.c")
+          s = p.read_text()
+          old = "} else if (us->pusb_dev->speed >= USB_SPEED_SUPER) {"
+          new = "} else if (us->pusb_dev->speed >= USB_SPEED_HIGH) {"
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+          elif new not in s:
+              raise SystemExit("ERROR: USB_SPEED_SUPER check not found in scsiglue.c")
+          print("usb max_sectors patch applied:", new in p.read_text())
+          PY
+          grep -n 'USB_SPEED_HIGH\|blk_queue_max_hw_sectors(sdev->request_queue, 2048)' drivers/usb/storage/scsiglue.c
           BASE_MAKE_ARGS=(
             ARCH=arm64
             CC="$CC"
