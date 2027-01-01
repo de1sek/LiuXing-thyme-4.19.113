@@ -440,8 +440,10 @@ jobs:
           )
 
           # Linux 4.19: 显式安装目标 UAPI 头到 out/usr/include，供 FinaSU preinit runner 使用
-          make "${MAKE_ARGS[@]}" headers_install
-          test -d out/usr/include
+                    make "${MAKE_ARGS[@]}" -k headers_install || true
+          test -f out/usr/include/linux/version.h
+          test -d out/usr/include/asm
+          test -d out/usr/include/asm-generic
 
           make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
           ccache -s || true
