@@ -95,16 +95,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: ccache-bbr-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: ccache-bbr3-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
-            ccache-bbr-${{ steps.meta.outputs.branch }}-
+            ccache-bbr3-${{ steps.meta.outputs.branch }}-
       - name: Restore previous out/ (incremental build)
         uses: actions/cache@v4
         with:
           path: out
-          key: out-bbr-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: out-bbr3-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
           restore-keys: |
-            out-bbr-${{ steps.meta.outputs.branch }}-
+            out-bbr3-${{ steps.meta.outputs.branch }}-
       - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
         run: |
           set -euo pipefail
@@ -127,6 +127,14 @@ jobs:
           bash NoMount/kernel/setup.sh 76dd549067e6b17eab588fd16cb88984cbe1f517
           grep -n nomount fs/Makefile | tail -n 3
           grep -n nomount fs/Kconfig | tail -n 3
+      - name: Fetch BBRv3 tcp_bbr.c (zesakain/4.19-android-bbr3)
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            https://raw.githubusercontent.com/zesakain/4.19-android-bbr3/lineage-23.2/net/ipv4/tcp_bbr.c \
+            -o net/ipv4/tcp_bbr.c
+          wc -l net/ipv4/tcp_bbr.c
+          grep -n 'bbr_version\|BBR_VERSION\|bbr_bw_to_pacing_rate' net/ipv4/tcp_bbr.c | head -n 5 || true
       - name: Install build dependencies
         run: |
           set -euo pipefail
