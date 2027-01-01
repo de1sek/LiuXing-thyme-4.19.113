@@ -1,5 +1,5 @@
-# Build Xiaomi 10S (thyme) Linux 4.19.113 with FinaSU (Built-In + Tracepoint).
-# Save at .github/workflows/build-finasu.yml on a clean branch (no existing KSU/SukiSU).
+# Build Xiaomi 10S (thyme) Linux 4.19.113 with FinaSU (Built-In + Tracepoint + SUSFS).
+# Save at .github/workflows/build-finasu.yml on a branch without existing drivers/kernelsu.
 
 name: Build thyme kernel (FinaSU)
 
@@ -359,7 +359,7 @@ jobs:
             --enable ENERGY_MODEL \
             --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
 
-          # FinaSU Built-In + Tracepoint (Linux 4.19 无 CONFIG_HEADERS_INSTALL，改用 make headers_install)
+          # FinaSU Built-In + Tracepoint + SUSFS (Linux 4.19 无 CONFIG_HEADERS_INSTALL，改用 make headers_install)
           ./scripts/config --file out/.config \
             --enable KSU \
             --enable KPROBES \
@@ -370,7 +370,8 @@ jobs:
             --enable FTRACE \
             --enable FTRACE_SYSCALLS \
             --enable KSU_HOOK_TRACEPOINT \
-            --disable KSU_SUSFS \
+            --enable KSU_SUSFS \
+            --enable THREAD_INFO_IN_TASK \
             --disable KSU_HOOK_SUSFS_INLINE
 
           make "${MAKE_ARGS[@]}" olddefconfig
@@ -389,6 +390,8 @@ jobs:
             CONFIG_EXT4_FS
             CONFIG_TMPFS
             CONFIG_KSU_HOOK_TRACEPOINT
+            CONFIG_KSU_SUSFS
+            CONFIG_THREAD_INFO_IN_TASK
             CONFIG_HAVE_SYSCALL_TRACEPOINTS
             CONFIG_TRACEPOINTS
             CONFIG_FTRACE
@@ -404,7 +407,7 @@ jobs:
             echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE must not be enabled with Tracepoint backend!"
             exit 1
           fi
-          grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
+          grep -E '^(CONFIG_KSU|CONFIG_THREAD_INFO_IN_TASK|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
 
       - name: Build Image and modules
         env:
@@ -439,8 +442,8 @@ jobs:
             "${EXTRA_KSU_ARGS[@]}"
           )
 
-          # Linux 4.19: 显式安装目标 UAPI 头到 out/usr/include，供 FinaSU preinit runner 使用
-                    make "${MAKE_ARGS[@]}" -k headers_install || true
+          # Linux 4.19: 跳过 techpack/audio/dsp/elliptic/elliptic_version.h 的注释未闭合报错，确保标准 UAPI 头已就位
+          make "${MAKE_ARGS[@]}" -k headers_install || true
           test -f out/usr/include/linux/version.h
           test -d out/usr/include/asm
           test -d out/usr/include/asm-generic
@@ -451,7 +454,7 @@ jobs:
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
 
           echo '----- FinaSU build log check -----'
-          grep -iE 'expected|signature|preinit|ksu.*version|tracepoint' build.log | tail -n 30 || true
+          grep -iE 'expected|signature|preinit|ksu.*version|tracepoint|susfs' build.log | tail -n 30 || true
 
       - name: Package artifacts
         run: |
