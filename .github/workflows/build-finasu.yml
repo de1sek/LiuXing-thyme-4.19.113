@@ -1,0 +1,515 @@
+# Build Xiaomi 10S (thyme) Linux 4.19.113 with FinaSU (Built-In + Tracepoint).
+# Save at .github/workflows/build-finasu.yml on a clean branch (no existing KSU/SukiSU).
+
+name: Build thyme kernel (FinaSU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "要编译的分支（留空 = 触发本次运行的分支，建议用 main 或 finasu）"
+        required: false
+        default: ""
+        type: string
+      ksu_expected_size:
+        description: "可选：自定义 FinaSU 管理器签名 DER 长度（如 0x02cc，留空用默认）"
+        required: false
+        default: ""
+        type: string
+      ksu_expected_hash:
+        description: "可选：自定义 FinaSU 管理器签名 SHA-256（留空用默认）"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - finasu
+    paths:
+      - .github/workflows/build-finasu.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: thyme-finasu-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  ARCH: arm64
+  TARGET_PRODUCT: thyme
+  LOCALVERSION: "-g2fa56c8814a6"
+  LC_ALL: C
+  KBUILD_BUILD_USER: lingxing
+  KBUILD_BUILD_HOST: github-actions
+  KBUILD_BUILD_TIMESTAMP: "Thu Jan  1 00:00:00 UTC 2026"
+
+  CCACHE_DIR: /home/runner/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_SLOPPINESS: time_macros
+
+  CC: ccache clang-14
+  CLANG_TRIPLE: aarch64-linux-gnu-
+  CROSS_COMPILE: aarch64-linux-gnu-
+  CROSS_COMPILE_ARM32: arm-linux-gnueabi-
+  HOSTCC: gcc
+  HOSTCXX: g++
+  HOSTCFLAGS: -fcommon
+  KCFLAGS: -Wno-error=unused-but-set-variable
+
+  # 安全默认：关闭实验性 CPU 降压（此前 pm8150a_s7 设为 980 mV 会卡 LOGO）
+  UNDERVOLT_MV: "0"
+  UV_REG_MV: "0"
+
+jobs:
+  build:
+    name: clang-14 FinaSU (${{ github.event.inputs.branch || github.ref_name }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/lib/node_modules
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.branch || github.ref_name }}
+          fetch-depth: 1
+
+      - name: Record commit
+        id: meta
+        run: |
+          BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+          if [ -z "$BRANCH" ] || [ "$BRANCH" = "HEAD" ]; then
+            BRANCH="${GITHUB_REF_NAME}"
+          fi
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          restore-keys: |
+            ccache-finasu-${{ steps.meta.outputs.branch }}-
+
+      - name: Restore previous out/ (incremental build)
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: out-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          restore-keys: |
+            out-finasu-${{ steps.meta.outputs.branch }}-
+
+      - name: Check branch is clean of existing KSU
+        run: |
+          set -euo pipefail
+          if [ -e drivers/kernelsu ]; then
+            echo "ERROR: drivers/kernelsu already exists on this branch! Use a clean branch without SukiSU/KernelSU."
+            exit 1
+          fi
+          echo "Clean: no existing drivers/kernelsu found."
+
+      - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/exfat-src
+          git init -q /tmp/exfat-src
+          cd /tmp/exfat-src
+          git remote add origin https://github.com/Official-Ayrton990/android_kernel_xiaomi_sm8250.git
+          git fetch -q --depth 1 --filter=blob:none origin 16a62039c3130510e130386add450e5ade5ae125
+          git checkout -q FETCH_HEAD -- fs/exfat
+          cp -a fs/exfat "$GITHUB_WORKSPACE/fs/exfat"
+          cd "$GITHUB_WORKSPACE"
+          grep -q 'fs/exfat/Kconfig' fs/Kconfig || printf '\nsource "fs/exfat/Kconfig"\n' >> fs/Kconfig
+          grep -q 'CONFIG_EXFAT_FS' fs/Makefile || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> fs/Makefile
+          ls fs/exfat | head -n 5
+
+      - name: Add FinaSU (Built-In)
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/FinaSU"
+          # 保留 .git 以便构建时生成完整版本字符串
+          git clone --depth 1 https://github.com/LyraVoid/FinaSU.git "$GITHUB_WORKSPACE/FinaSU"
+          cd "$GITHUB_WORKSPACE"
+          bash "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
+          ls -la drivers/kernelsu
+          grep -n kernelsu drivers/Makefile drivers/Kconfig | tail -n 6
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang-14 ccache \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
+            bc bison flex libssl-dev libelf-dev \
+            python3 cpio rsync kmod xz-utils zip
+          clang-14 --version
+          ccache --version | head -n 1
+          aarch64-linux-gnu-gcc --version | head -n 1
+          arm-linux-gnueabi-gcc --version | head -n 1
+
+      - name: Resolve GCC toolchain directory
+        run: |
+          GCC_TOOLCHAIN_DIR="$(dirname "$(command -v aarch64-linux-gnu-gcc)")/"
+          echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR" >> "$GITHUB_ENV"
+          echo "GCC_TOOLCHAIN_DIR=$GCC_TOOLCHAIN_DIR"; ls -l "${GCC_TOOLCHAIN_DIR}aarch64-linux-gnu-as"
+
+      - name: Apply patches and configure thyme_user_defconfig
+        run: |
+          set -euo pipefail
+
+          # 1) Clang 11+ GCC_TOOLCHAIN_DIR prefix fix
+          sed -i 's|--prefix=$(GCC_TOOLCHAIN_DIR)|--prefix=$(GCC_TOOLCHAIN_DIR)$(notdir $(CROSS_COMPILE))|' Makefile
+          grep -n -- '--prefix=' Makefile
+
+          # 2) Ignore genksyms CRC mismatch for stock vendor modules
+          python3 - <<'PY'
+          import pathlib
+          mp = pathlib.Path("kernel/module.c")
+          ms = mp.read_text()
+          if "disagrees about version of symbol %s (ignored)" not in ms:
+              i = ms.find("bad_version:")
+              if i >= 0:
+                  j = ms.find("return 0;", i)
+                  if j >= 0 and j - i < 500:
+                      ms = ms[:j] + "return 1;" + ms[j + len("return 0;"):]
+                      ms = ms.replace("disagrees about version of symbol %s\\n", "disagrees about version of symbol %s (ignored)\\n", 1)
+                      mp.write_text(ms)
+          PY
+
+          # 3) Touch sampling boost
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/input/touchscreen/fts_521/fts.c")
+          if p.exists():
+              s = p.read_text()
+              old1 = "\tfts_init_touchmode_data();\n#endif\n"
+              new1 = "\tfts_init_touchmode_data();\n\tfts_set_cur_value(Touch_Game_Mode, 1);\n#endif\n"
+              if old1 in s and "fts_set_cur_value(Touch_Game_Mode, 1);" not in s:
+                  s = s.replace(old1, new1, 1)
+              old2 = "\t\tif (fts_info->board->support_dsf)\n\t\t\tfts_switch_dynamic_scan_freq(fts_info->gamemode_enable);\n"
+              new2 = "\t\t/* forced: always apply dynamic scan freq */\n\t\tfts_switch_dynamic_scan_freq(fts_info->gamemode_enable);\n"
+              if old2 in s:
+                  s = s.replace(old2, new2, 1)
+              p.write_text(s)
+              print("touch patch applied:", "fts_set_cur_value(Touch_Game_Mode, 1);" in s)
+          PY
+
+          # 4) cpu_limits_set_level stub when !CONFIG_CPU_THERMAL
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("include/linux/cpu_cooling.h")
+          if p.exists():
+              s = p.read_text()
+              if "static inline void cpu_limits_set_level" not in s:
+                  old = "void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq);\n"
+                  new = ("#ifdef CONFIG_CPU_THERMAL\n"
+                         "void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq);\n"
+                         "#else\n"
+                         "static inline void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq) { }\n"
+                         "#endif\n")
+                  if old in s:
+                      s = s.replace(old, new, 1)
+                      p.write_text(s)
+          PY
+
+          # 5) USB 2.0 mass storage default max_sectors = 2048 (1024 KB)
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("drivers/usb/storage/scsiglue.c")
+          s = p.read_text()
+          old = "} else if (us->pusb_dev->speed >= USB_SPEED_SUPER) {"
+          new = "} else if (us->pusb_dev->speed >= USB_SPEED_HIGH) {"
+          if old in s:
+              s = s.replace(old, new, 1)
+              p.write_text(s)
+              print("scsiglue patch applied")
+          elif new in s:
+              print("scsiglue patch already present")
+          else:
+              raise SystemExit("ERROR: expected USB_SPEED_SUPER line not found in scsiglue.c")
+          PY
+
+          # 6) CPU idle polling sysfs toggles (/sys/kernel/idle_poll & /sys/kernel/idle_poll_mask)
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("kernel/sched/idle.c")
+          s = p.read_text()
+          if "idle_poll_mask" not in s:
+              marker = "static int __read_mostly cpu_idle_force_poll;"
+              assert marker in s, "marker not found in kernel/sched/idle.c"
+              add_vars = marker + "\nstatic unsigned long idle_poll_mask;\n"
+              s = s.replace(marker, add_vars, 1)
+
+              expr_old = "cpu_idle_force_poll || tick_check_broadcast_expired() || is_reserved(smp_processor_id())"
+              expr_new = "(cpu_idle_force_poll || test_bit(smp_processor_id(), &idle_poll_mask) || tick_check_broadcast_expired() || is_reserved(smp_processor_id()))"
+              if expr_old in s:
+                  s = s.replace(expr_old, expr_new)
+              else:
+                  expr_old2 = "cpu_idle_force_poll || tick_check_broadcast_expired()"
+                  expr_new2 = "(cpu_idle_force_poll || test_bit(smp_processor_id(), &idle_poll_mask) || tick_check_broadcast_expired())"
+                  assert expr_old2 in s, "idle poll condition not found in kernel/sched/idle.c"
+                  s = s.replace(expr_old2, expr_new2)
+
+              sysfs_code = r"""
+          #include <linux/kobject.h>
+          #include <linux/sysfs.h>
+
+          static ssize_t idle_poll_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+          {
+          	return sprintf(buf, "%d\n", cpu_idle_force_poll ? 1 : 0);
+          }
+
+          static ssize_t idle_poll_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
+          {
+          	int val;
+          	if (kstrtoint(buf, 0, &val))
+          		return -EINVAL;
+          	cpu_idle_force_poll = val ? 1 : 0;
+          	return count;
+          }
+
+          static ssize_t idle_poll_mask_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+          {
+          	return sprintf(buf, "0x%lx\n", idle_poll_mask);
+          }
+
+          static ssize_t idle_poll_mask_store(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count)
+          {
+          	unsigned long val;
+          	if (kstrtoul(buf, 0, &val))
+          		return -EINVAL;
+          	idle_poll_mask = val & 0xffUL;
+          	return count;
+          }
+
+          static struct kobj_attribute idle_poll_attr = __ATTR_RW(idle_poll);
+          static struct kobj_attribute idle_poll_mask_attr = __ATTR_RW(idle_poll_mask);
+
+          static int __init idle_poll_sysfs_init(void)
+          {
+          	int ret;
+          	ret = sysfs_create_file(kernel_kobj, &idle_poll_attr.attr);
+          	if (ret)
+          		pr_warn("idle_poll sysfs create failed: %d\n", ret);
+          	ret = sysfs_create_file(kernel_kobj, &idle_poll_mask_attr.attr);
+          	if (ret)
+          		pr_warn("idle_poll_mask sysfs create failed: %d\n", ret);
+          	return 0;
+          }
+          late_initcall(idle_poll_sysfs_init);
+          """
+              s += sysfs_code
+              p.write_text(s)
+              print("idle_poll patch applied")
+          else:
+              print("idle_poll patch already present")
+          PY
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
+          )
+
+          if [ -f out/.srcmanifest ]; then
+            echo "incremental: reusing cached out/"
+            find . \( -path ./out -o -path ./.git -o -path ./FinaSU \) -prune -o -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
+            find . \( -path ./out -o -path ./.git -o -path ./FinaSU \) -prune -o -type f -print0 | xargs -0 sha256sum > /tmp/src.sha256
+            awk 'NR==FNR{a[$2]=$1;next} (!($2 in a))||a[$2]!=$1{print $2}' out/.srcmanifest /tmp/src.sha256 | while read -r f; do [ -f "$f" ] && touch "$f"; done
+            cp /tmp/src.sha256 out/.srcmanifest
+          else
+            echo "clean build"
+            mkdir -p out
+            find . \( -path ./out -o -path ./.git -o -path ./FinaSU \) -prune -o -type f -print0 | xargs -0 sha256sum > out/.srcmanifest
+          fi
+
+          make "${MAKE_ARGS[@]}" vendor/thyme_user_defconfig
+
+          ./scripts/config --file out/.config \
+            --disable DEBUG_INFO \
+            --disable DEBUG_INFO_REDUCED \
+            --disable DEBUG_INFO_SPLIT \
+            --disable LOCALVERSION_AUTO
+
+          ./scripts/config --file out/.config \
+            --enable MODVERSIONS \
+            --enable MODULE_FORCE_LOAD \
+            --enable EXFAT_FS \
+            --enable ENERGY_MODEL \
+            --disable HZ_100 --disable HZ_250 --disable HZ_1000 --enable HZ_300 --set-val HZ 300
+
+          # FinaSU Built-In + Tracepoint (4.19 兼容要求)
+          ./scripts/config --file out/.config \
+            --enable KSU \
+            --enable KPROBES \
+            --enable KALLSYMS_ALL \
+            --enable EXT4_FS \
+            --enable HEADERS_INSTALL \
+            --enable TMPFS \
+            --enable TRACEPOINTS \
+            --enable FTRACE \
+            --enable FTRACE_SYSCALLS \
+            --enable KSU_HOOK_TRACEPOINT \
+            --disable KSU_SUSFS \
+            --disable KSU_HOOK_SUSFS_INLINE
+
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          if ! grep -q '^CONFIG_ENERGY_MODEL=y' out/.config; then
+            ./scripts/config --file out/.config --enable ENERGY_MODEL
+            make "${MAKE_ARGS[@]}" olddefconfig
+          fi
+          grep -q '^CONFIG_ENERGY_MODEL=y' out/.config || { echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; }
+
+          echo '----- FinaSU & relevant .config check -----'
+          for opt in CONFIG_KSU CONFIG_KPROBES CONFIG_KALLSYMS_ALL CONFIG_EXT4_FS CONFIG_HEADERS_INSTALL CONFIG_TMPFS CONFIG_KSU_HOOK_TRACEPOINT CONFIG_HAVE_SYSCALL_TRACEPOINTS CONFIG_TRACEPOINTS; do
+            grep -q "^${opt}=y" out/.config || echo "WARN: ${opt} is not =y!"
+          done
+          grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_HEADERS_INSTALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
+
+      - name: Build Image and modules
+        run: |
+          set -euo pipefail
+          EXTRA_KSU_ARGS=(KSU_REQUIRE_PREINIT=1)
+          if [ -n "${{ github.event.inputs.ksu_expected_size }}" ] && [ -n "${{ github.event.inputs.ksu_expected_hash }}" ]; then
+            EXTRA_KSU_ARGS+=(
+              "KSU_EXPECTED_SIZE=${{ github.event.inputs.ksu_expected_size }}"
+              "KSU_EXPECTED_HASH=${{ github.event.inputs.ksu_expected_hash }}"
+            )
+          fi
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
+            "${EXTRA_KSU_ARGS[@]}"
+          )
+
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" Image modules 2>&1 | tee build.log
+          ccache -s || true
+          test -s out/arch/arm64/boot/Image
+          echo "kernelrelease: $(cat out/include/config/kernel.release)"
+
+      - name: Package artifacts
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.meta.outputs.sha }}"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+          REL="$(cat out/include/config/kernel.release)"
+
+          mkdir -p dist
+          cp -f out/arch/arm64/boot/Image dist/Image
+          cp -f out/.config dist/config
+          cp -f out/System.map dist/System.map
+          printf '%s\n' "$REL" > dist/kernelrelease.txt
+          printf '%s\n' "${{ steps.meta.outputs.full_sha }}" > dist/commit.txt
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="$CC"
+            CLANG_TRIPLE="$CLANG_TRIPLE"
+            CROSS_COMPILE="$CROSS_COMPILE"
+            CROSS_COMPILE_ARM32="$CROSS_COMPILE_ARM32"
+            GCC_TOOLCHAIN_DIR="$GCC_TOOLCHAIN_DIR"
+            HOSTCC="$HOSTCC"
+            HOSTCXX="$HOSTCXX"
+            HOSTCFLAGS="$HOSTCFLAGS"
+            KCFLAGS="$KCFLAGS"
+          )
+          make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$PWD/dist/modules" INSTALL_MOD_STRIP=1 modules_install
+          tar -C dist/modules -cJf "dist/modules-finasu-${BRANCH}-${SHA}.tar.xz" lib
+          rm -rf dist/modules
+
+          ls -lh dist
+
+      - name: Build AnyKernel3 flashable zip
+        run: |
+          set -euo pipefail
+          SHA="${{ steps.meta.outputs.sha }}"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+          REL="$(cat dist/kernelrelease.txt)"
+
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git /tmp/AnyKernel3
+          cd /tmp/AnyKernel3
+          rm -rf .git modules patch ramdisk
+          cp "$GITHUB_WORKSPACE/dist/Image" Image
+
+          cat > anykernel.sh <<EOF
+          ### AnyKernel3 Ramdisk Mod Script
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=LingXing 4.19.113 FinaSU ${BRANCH} ${REL} for Xiaomi 10S (thyme)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=thyme
+          device.name2=M2102J2SC
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          EOF
+
+          OUT="$GITHUB_WORKSPACE/dist/AnyKernel3-thyme-finasu-${BRANCH}-${SHA}.zip"
+          zip -r9 "$OUT" . -x '*.zip' -x '.git/*' > /dev/null
+          ls -lh "$OUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: thyme-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.sha }}
+          path: ${{ github.workspace }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-finasu-${{ steps.meta.outputs.sha }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
