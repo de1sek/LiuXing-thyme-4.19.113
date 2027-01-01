@@ -69,14 +69,6 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: Free runner disk
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /opt/hostedtoolcache /usr/local/lib/node_modules
-          sudo apt-get clean
-          df -h /
-
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -95,30 +87,47 @@ jobs:
           echo "full_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Building $BRANCH @ $(git rev-parse --short HEAD)"
 
+      - name: Check branch is clean of existing KSU
+        run: |
+          set -euo pipefail
+          if [ -e drivers/kernelsu ] || [ -e common/drivers/kernelsu ]; then
+            echo "ERROR: kernelsu already exists on this branch! Use a clean branch without SukiSU/KernelSU."
+            exit 1
+          fi
+          echo "Clean: no existing kernelsu found."
+
+      - name: Add FinaSU (Built-In)
+        id: finasu
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/FinaSU"
+          # 保留 .git 以便构建时生成完整版本字符串
+          git clone --depth 1 https://github.com/LyraVoid/FinaSU.git "$GITHUB_WORKSPACE/FinaSU"
+          FINASU_SHA="$(git -C "$GITHUB_WORKSPACE/FinaSU" rev-parse --short HEAD)"
+          echo "sha=$FINASU_SHA" >> "$GITHUB_OUTPUT"
+          echo "FinaSU @ $FINASU_SHA"
+          cd "$GITHUB_WORKSPACE"
+          bash "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
+          ls -la drivers/kernelsu
+          grep -n kernelsu drivers/Makefile drivers/Kconfig | tail -n 6
+
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: /home/runner/.ccache
-          key: ccache-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: ccache-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}-${{ steps.finasu.outputs.sha }}
           restore-keys: |
+            ccache-finasu-${{ steps.meta.outputs.branch }}-${{ steps.finasu.outputs.sha }}-
             ccache-finasu-${{ steps.meta.outputs.branch }}-
 
       - name: Restore previous out/ (incremental build)
         uses: actions/cache@v4
         with:
           path: out
-          key: out-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}
+          key: out-finasu-${{ steps.meta.outputs.branch }}-${{ steps.meta.outputs.full_sha }}-${{ steps.finasu.outputs.sha }}
           restore-keys: |
+            out-finasu-${{ steps.meta.outputs.branch }}-${{ steps.finasu.outputs.sha }}-
             out-finasu-${{ steps.meta.outputs.branch }}-
-
-      - name: Check branch is clean of existing KSU
-        run: |
-          set -euo pipefail
-          if [ -e drivers/kernelsu ]; then
-            echo "ERROR: drivers/kernelsu already exists on this branch! Use a clean branch without SukiSU/KernelSU."
-            exit 1
-          fi
-          echo "Clean: no existing drivers/kernelsu found."
 
       - name: Add exFAT driver (fs/exfat from Official-Ayrton990 kernel)
         run: |
@@ -134,17 +143,6 @@ jobs:
           grep -q 'fs/exfat/Kconfig' fs/Kconfig || printf '\nsource "fs/exfat/Kconfig"\n' >> fs/Kconfig
           grep -q 'CONFIG_EXFAT_FS' fs/Makefile || echo 'obj-$(CONFIG_EXFAT_FS) += exfat/' >> fs/Makefile
           ls fs/exfat | head -n 5
-
-      - name: Add FinaSU (Built-In)
-        run: |
-          set -euo pipefail
-          rm -rf "$GITHUB_WORKSPACE/FinaSU"
-          # 保留 .git 以便构建时生成完整版本字符串
-          git clone --depth 1 https://github.com/LyraVoid/FinaSU.git "$GITHUB_WORKSPACE/FinaSU"
-          cd "$GITHUB_WORKSPACE"
-          bash "$GITHUB_WORKSPACE/FinaSU/kernel/setup.sh" --dir "$GITHUB_WORKSPACE/FinaSU"
-          ls -la drivers/kernelsu
-          grep -n kernelsu drivers/Makefile drivers/Kconfig | tail -n 6
 
       - name: Install build dependencies
         run: |
@@ -334,7 +332,8 @@ jobs:
           )
 
           if [ -f out/.srcmanifest ]; then
-            echo "incremental: reusing cached out/"
+            echo "incremental: reusing cached out/ (rebuilding drivers/kernelsu cleanly)"
+            rm -rf out/drivers/kernelsu
             find . \( -path ./out -o -path ./.git -o -path ./FinaSU \) -prune -o -type f -exec touch -d '2000-01-01 00:00:00 UTC' {} +
             find . \( -path ./out -o -path ./.git -o -path ./FinaSU \) -prune -o -type f -print0 | xargs -0 sha256sum > /tmp/src.sha256
             awk 'NR==FNR{a[$2]=$1;next} (!($2 in a))||a[$2]!=$1{print $2}' out/.srcmanifest /tmp/src.sha256 | while read -r f; do [ -f "$f" ] && touch "$f"; done
@@ -381,22 +380,49 @@ jobs:
             ./scripts/config --file out/.config --enable ENERGY_MODEL
             make "${MAKE_ARGS[@]}" olddefconfig
           fi
-          grep -q '^CONFIG_ENERGY_MODEL=y' out/.config || { echo 'CONFIG_ENERGY_MODEL still missing'; exit 1; }
+          grep -q '^CONFIG_ENERGY_MODEL=y' out/.config || { echo 'ERROR: CONFIG_ENERGY_MODEL still missing'; exit 1; }
 
           echo '----- FinaSU & relevant .config check -----'
-          for opt in CONFIG_KSU CONFIG_KPROBES CONFIG_KALLSYMS_ALL CONFIG_EXT4_FS CONFIG_HEADERS_INSTALL CONFIG_TMPFS CONFIG_KSU_HOOK_TRACEPOINT CONFIG_HAVE_SYSCALL_TRACEPOINTS CONFIG_TRACEPOINTS; do
-            grep -q "^${opt}=y" out/.config || echo "WARN: ${opt} is not =y!"
+          REQUIRED_OPTS=(
+            CONFIG_KSU
+            CONFIG_KPROBES
+            CONFIG_KALLSYMS_ALL
+            CONFIG_EXT4_FS
+            CONFIG_HEADERS_INSTALL
+            CONFIG_TMPFS
+            CONFIG_KSU_HOOK_TRACEPOINT
+            CONFIG_HAVE_SYSCALL_TRACEPOINTS
+            CONFIG_TRACEPOINTS
+            CONFIG_FTRACE
+            CONFIG_FTRACE_SYSCALLS
+          )
+          for opt in "${REQUIRED_OPTS[@]}"; do
+            if ! grep -q "^${opt}=y" out/.config; then
+              echo "ERROR: ${opt} is not =y!"
+              exit 1
+            fi
           done
+          if grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y' out/.config; then
+            echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE must not be enabled with Tracepoint backend!"
+            exit 1
+          fi
           grep -E '^(CONFIG_KSU|CONFIG_KPROBES|CONFIG_KALLSYMS_ALL|CONFIG_HEADERS_INSTALL|CONFIG_TMPFS|CONFIG_HAVE_SYSCALL_TRACEPOINTS|CONFIG_TRACEPOINTS|CONFIG_FTRACE|CONFIG_EXFAT_FS|CONFIG_ENERGY_MODEL|CONFIG_HZ|CONFIG_LOCALVERSION)' out/.config || true
 
       - name: Build Image and modules
+        env:
+          INPUT_KSU_SIZE: ${{ github.event.inputs.ksu_expected_size }}
+          INPUT_KSU_HASH: ${{ github.event.inputs.ksu_expected_hash }}
         run: |
           set -euo pipefail
           EXTRA_KSU_ARGS=(KSU_REQUIRE_PREINIT=1)
-          if [ -n "${{ github.event.inputs.ksu_expected_size }}" ] && [ -n "${{ github.event.inputs.ksu_expected_hash }}" ]; then
+          if [ -n "$INPUT_KSU_SIZE" ] || [ -n "$INPUT_KSU_HASH" ]; then
+            if [ -z "$INPUT_KSU_SIZE" ] || [ -z "$INPUT_KSU_HASH" ]; then
+              echo "ERROR: ksu_expected_size and ksu_expected_hash must be provided together."
+              exit 1
+            fi
             EXTRA_KSU_ARGS+=(
-              "KSU_EXPECTED_SIZE=${{ github.event.inputs.ksu_expected_size }}"
-              "KSU_EXPECTED_HASH=${{ github.event.inputs.ksu_expected_hash }}"
+              "KSU_EXPECTED_SIZE=$INPUT_KSU_SIZE"
+              "KSU_EXPECTED_HASH=$INPUT_KSU_HASH"
             )
           fi
 
@@ -420,6 +446,14 @@ jobs:
           test -s out/arch/arm64/boot/Image
           echo "kernelrelease: $(cat out/include/config/kernel.release)"
 
+          echo '----- FinaSU build log check -----'
+          if [ -d out/usr/include ]; then
+            echo "UAPI headers found at out/usr/include"
+          else
+            echo "WARN: out/usr/include not found"
+          fi
+          grep -iE 'expected|signature|preinit|ksu.*version|tracepoint' build.log | tail -n 30 || true
+
       - name: Package artifacts
         run: |
           set -euo pipefail
@@ -433,6 +467,7 @@ jobs:
           cp -f out/System.map dist/System.map
           printf '%s\n' "$REL" > dist/kernelrelease.txt
           printf '%s\n' "${{ steps.meta.outputs.full_sha }}" > dist/commit.txt
+          printf '%s\n' "${{ steps.finasu.outputs.sha }}" > dist/finasu_commit.txt
 
           MAKE_ARGS=(
             O=out
